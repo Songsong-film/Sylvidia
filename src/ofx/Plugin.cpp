@@ -1,0 +1,597 @@
+// OpenFX entry points, written against the C API.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <list>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "../core/DepthEngine.h"
+#include "../core/Pipeline.h"
+#include "Params.h"
+#include "ofxGPURender.h"
+#include "ofxImageEffect.h"
+#include "ofxMessage.h"
+#include "ofxProgress.h"
+
+#if defined(_WIN32)
+  #define SY_EXPORT extern "C" __declspec(dllexport)
+#else
+  #define SY_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+using namespace sy;
+
+namespace {
+OfxHost* gHost = nullptr;
+const OfxPropertySuiteV1* gProp = nullptr;
+const OfxImageEffectSuiteV1* gFx = nullptr;
+const OfxParameterSuiteV1* gParam = nullptr;
+const OfxMessageSuiteV1* gMsg = nullptr;
+const OfxProgressSuiteV1* gProgress = nullptr;
+
+const char* kDepthClip = "Depth";
+
+void logLine(const std::string& s) {
+    static const char* path = std::getenv("SYLVIDIA_LOG");
+    static std::mutex m;
+    std::lock_guard<std::mutex> l(m);
+    std::fprintf(stderr, "Sylvidia: %s\n", s.c_str());
+    if (path) if (FILE* f = std::fopen(path, "a")) { std::fprintf(f, "%s\n", s.c_str()); std::fclose(f); }
+}
+
+// ---------------------------------------------------------------- parameters
+
+void setStr(OfxPropertySetHandle p, const char* n, const std::string& v, int i = 0) { gProp->propSetString(p, n, i, v.c_str()); }
+void setInt(OfxPropertySetHandle p, const char* n, int v, int i = 0) { gProp->propSetInt(p, n, i, v); }
+void setDbl(OfxPropertySetHandle p, const char* n, double v, int i = 0) { gProp->propSetDouble(p, n, i, v); }
+int getInt(OfxPropertySetHandle p, const char* n, int def = 0, int i = 0) { int v = def; return gProp->propGetInt(p, n, i, &v) == kOfxStatOK ? v : def; }
+double getDbl(OfxPropertySetHandle p, const char* n, double def = 0, int i = 0) { double v = def; return gProp->propGetDouble(p, n, i, &v) == kOfxStatOK ? v : def; }
+std::string getStr(OfxPropertySetHandle p, const char* n, int i = 0) { char* v = nullptr; return gProp->propGetString(p, n, i, &v) == kOfxStatOK && v ? v : ""; }
+void* getPtr(OfxPropertySetHandle p, const char* n) { void* v = nullptr; return gProp->propGetPointer(p, n, 0, &v) == kOfxStatOK ? v : nullptr; }
+
+struct Definer {
+    OfxParamSetHandle set;
+    std::string parent;
+    OfxPropertySetHandle define(const char* type, const std::string& name, const std::string& label, const char* hint) {
+        OfxPropertySetHandle p = nullptr;
+        if (gParam->paramDefine(set, type, name.c_str(), &p) != kOfxStatOK) throw std::runtime_error("cannot define parameter " + name);
+        setStr(p, kOfxPropLabel, label);
+        setStr(p, kOfxParamPropScriptName, name);
+        if (hint) setStr(p, kOfxParamPropHint, hint);
+        if (!parent.empty()) setStr(p, kOfxParamPropParent, parent);
+        return p;
+    }
+    void choiceOf(const std::string& n, const std::string& l, int def, const std::vector<const char*>& o, const char* hint, bool animates) {
+        auto p = define(kOfxParamTypeChoice, n, l, hint);
+        for (size_t i = 0; i < o.size(); i++) setStr(p, kOfxParamPropChoiceOption, o[i], (int)i);
+        setInt(p, kOfxParamPropDefault, def);
+        setInt(p, kOfxParamPropAnimates, animates);
+    }
+    void intOf(const std::string& n, const std::string& l, int def, int lo, int hi, const char* hint) {
+        auto p = define(kOfxParamTypeInteger, n, l, hint);
+        setInt(p, kOfxParamPropDefault, def);
+        for (const char* k : {kOfxParamPropMin, kOfxParamPropDisplayMin}) setInt(p, k, lo);
+        for (const char* k : {kOfxParamPropMax, kOfxParamPropDisplayMax}) setInt(p, k, hi);
+        setInt(p, kOfxParamPropAnimates, 0);
+    }
+    void choice(const std::string& n, const std::string& l, int& v, const std::vector<const char*>& o, const char* hint) { choiceOf(n, l, v, o, hint, false); }
+    void extraChoice(const std::string& n, const std::string& l, int def, const std::vector<const char*>& o, const char* hint) { choiceOf(n, l, def, o, hint, false); }
+    void integer(const std::string& n, const std::string& l, int& v, int lo, int hi, const char* hint) { intOf(n, l, v, lo, hi, hint); }
+    void extraInt(const std::string& n, const std::string& l, int def, int lo, int hi, const char* hint) { intOf(n, l, def, lo, hi, hint); }
+    void real(const std::string& n, const std::string& l, double& v, double lo, double hi, const char* hint) { real(n, l, v, lo, hi, hint, lo, hi); }
+    void real(const std::string& n, const std::string& l, double& v, double lo, double hi, const char* hint, double hardLo, double hardHi) {
+        auto p = define(kOfxParamTypeDouble, n, l, hint);
+        setStr(p, kOfxParamPropDoubleType, kOfxParamDoubleTypePlain);
+        // Auto is what a new node starts with; Settings keeps the values used without analysis
+        setDbl(p, kOfxParamPropDefault, n == "fov" || n == "depthRange" ? 0 : v);
+        setDbl(p, kOfxParamPropMin, hardLo); setDbl(p, kOfxParamPropMax, hardHi);
+        setDbl(p, kOfxParamPropDisplayMin, lo); setDbl(p, kOfxParamPropDisplayMax, hi);
+        setDbl(p, kOfxParamPropIncrement, (hi - lo) / 200);
+        setInt(p, kOfxParamPropDigits, 3);
+    }
+    void boolean(const std::string& n, const std::string& l, bool& v, const char* hint) {
+        auto p = define(kOfxParamTypeBoolean, n, l, hint);
+        setInt(p, kOfxParamPropDefault, v);
+        setInt(p, kOfxParamPropAnimates, 0);
+    }
+    void color(const std::string& n, const std::string& l, double* v, const char* hint) {
+        auto p = define(kOfxParamTypeRGB, n, l, hint);
+        for (int i = 0; i < 3; i++) setDbl(p, kOfxParamPropDefault, v[i], i);
+    }
+    void button(const char* n, const char* l, const char* hint) { define(kOfxParamTypePushButton, n, l, hint); }
+    void text(const char* n, const char* l, const char* def) {
+        auto p = define(kOfxParamTypeString, n, l, nullptr);
+        setStr(p, kOfxParamPropStringMode, kOfxParamStringIsSingleLine);
+        setStr(p, kOfxParamPropDefault, def);
+        setInt(p, kOfxParamPropEnabled, 0);
+        setInt(p, kOfxParamPropAnimates, 0);
+        setInt(p, kOfxParamPropEvaluateOnChange, 0);
+    }
+    void group(const char* n, const char* l, bool open) {
+        parent.clear();
+        auto p = define(kOfxParamTypeGroup, n, l, nullptr);
+        setInt(p, kOfxParamPropGroupOpen, open);
+        parent = n;
+    }
+    void end() { parent.clear(); }
+};
+
+struct Reader {
+    OfxParamSetHandle set;
+    double time;
+    template <class... A> bool get(const std::string& n, A*... out) {
+        OfxParamHandle h = nullptr;
+        return gParam->paramGetHandle(set, n.c_str(), &h, nullptr) == kOfxStatOK && gParam->paramGetValueAtTime(h, time, out...) == kOfxStatOK;
+    }
+    void choice(const std::string& n, const std::string&, int& v, const std::vector<const char*>&, const char*) { get(n, &v); }
+    void extraChoice(const std::string&, const std::string&, int, const std::vector<const char*>&, const char*) {}
+    void integer(const std::string& n, const std::string&, int& v, int, int, const char*) { get(n, &v); }
+    void extraInt(const std::string&, const std::string&, int, int, int, const char*) {}
+    void real(const std::string& n, const std::string&, double& v, double, double, const char*, double = 0, double = 0) { get(n, &v); }
+    void boolean(const std::string& n, const std::string&, bool& v, const char*) { int i = v; if (get(n, &i)) v = i != 0; }
+    void color(const std::string& n, const std::string&, double* v, const char*) { get(n, &v[0], &v[1], &v[2]); }
+    void button(const char*, const char*, const char*) {}
+    void text(const char*, const char*, const char*) {}
+    void group(const char*, const char*, bool) {}
+    void end() {}
+};
+
+OfxParamSetHandle paramSet(OfxImageEffectHandle fx) { OfxParamSetHandle s = nullptr; gFx->getParamSet(fx, &s); return s; }
+int readInt(OfxImageEffectHandle fx, const char* n, double t, int def) { Reader r{paramSet(fx), t}; int v = def; r.get(n, &v); return v; }
+std::string readString(OfxImageEffectHandle fx, const char* n) {
+    OfxParamHandle h = nullptr;
+    char* v = nullptr;
+    if (gParam->paramGetHandle(paramSet(fx), n, &h, nullptr) != kOfxStatOK || gParam->paramGetValue(h, &v) != kOfxStatOK || !v) return "";
+    return v;
+}
+void writeString(OfxImageEffectHandle fx, const char* n, const std::string& v) {
+    OfxParamHandle h = nullptr;
+    if (gParam->paramGetHandle(paramSet(fx), n, &h, nullptr) == kOfxStatOK) gParam->paramSetValue(h, v.c_str());
+}
+void enable(OfxImageEffectHandle fx, std::initializer_list<const char*> names, bool on) {
+    for (const char* n : names) {
+        OfxParamHandle h = nullptr;
+        OfxPropertySetHandle p = nullptr;
+        if (gParam->paramGetHandle(paramSet(fx), n, &h, &p) == kOfxStatOK && p) setInt(p, kOfxParamPropEnabled, on);
+    }
+}
+
+Settings readSettings(OfxImageEffectHandle fx, double time) {
+    Settings s;
+    Reader r{paramSet(fx), time};
+    visitParams(r, s);
+    return s;
+}
+
+void refreshUi(OfxImageEffectHandle fx, double time) {
+    Settings s = readSettings(fx, time);
+    bool ws = s.space == kWorldSpace, ext = s.depthSource == kDepthExternal, spot = s.shaftMode == kShaftSpot, on = s.shaftMode != kShaftOff;
+    enable(fx, {"phase", "boundsOn"}, ws);
+    enable(fx, {"boundsX0", "boundsX1", "boundsY0", "boundsY1", "boundsZ0", "boundsZ1", "boundsFeather"}, ws && s.boundsOn);
+    enable(fx, {"extChannel", "extNearIsWhite", "extIsDisparity"}, ext);
+    enable(fx, {"depthModelSize", "edgeRefine"}, s.depthSource <= kDepthStable);
+    enable(fx, {"deflicker", "deflickerThreshold"}, s.depthSource == kDepthStable);
+    enable(fx, {"threshold", "softness"}, s.motivation == 0);
+    enable(fx, {"shaftX", "shaftY"}, on && s.shaftMode != kShaftAngle);
+    enable(fx, {"shaftZ"}, spot || (ws && s.shaftMode == kShaftPoint));
+    enable(fx, {"aimX", "aimY", "aimZ", "cone", "coneSoft"}, spot);
+    enable(fx, {"shaftAngle"}, s.shaftMode == kShaftAngle && !ws);
+    enable(fx, {"shaftPitch", "shaftYaw"}, s.shaftMode == kShaftAngle && ws);
+    enable(fx, {"shaftLength"}, on && !spot && (!ws || s.shaftMode == kShaftAngle));
+    enable(fx, {"shaftSpread"}, on && !ws && !spot);
+    enable(fx, {"shaftProximity"}, s.shaftMode == kShaftPoint);
+    auto tint = [&](const char* k, const char* t, const char* c, const Tint& v) { enable(fx, {k, t}, v.mode == kColorCct); enable(fx, {c}, v.mode == kColorRgb); };
+    tint("airKelvin", "airTint", "airRGB", s.airTint);
+    tint("rayKelvin", "rayTint", "rayRGB", s.shaftTint);
+    tint("virtualKelvin", "virtualTint", "virtualRGB", s.virtualTint);
+    bool custom = readInt(fx, "rangeMode", time, 0) == 1;
+    enable(fx, {"rangeStart", "rangeEnd"}, custom);
+}
+
+// ---------------------------------------------------------------- images
+
+struct Image {
+    OfxPropertySetHandle h = nullptr;
+    HostImage img;
+    Image() = default;
+    Image(const Image&) = delete;
+    Image& operator=(const Image&) = delete;
+    ~Image() { if (h) gFx->clipReleaseImage(h); }
+    bool fetch(OfxImageEffectHandle fx, const char* clip, double time) {
+        OfxImageClipHandle c = nullptr;
+        if (gFx->clipGetHandle(fx, clip, &c, nullptr) != kOfxStatOK || gFx->clipGetImage(c, time, nullptr, &h) != kOfxStatOK) { h = nullptr; return false; }
+        if (getStr(h, kOfxImageEffectPropPixelDepth) != kOfxBitDepthFloat) throw std::runtime_error("only 32 bit float images are supported");
+        std::string comp = getStr(h, kOfxImageEffectPropComponents);
+        img.comps = comp == kOfxImageComponentRGBA ? 4 : comp == kOfxImageComponentRGB ? 3 : 1;
+        img.data = getPtr(h, kOfxImagePropData);
+        img.x1 = getInt(h, kOfxImagePropBounds, 0, 0); img.y1 = getInt(h, kOfxImagePropBounds, 0, 1);
+        img.x2 = getInt(h, kOfxImagePropBounds, 0, 2); img.y2 = getInt(h, kOfxImagePropBounds, 0, 3);
+        img.stride = getInt(h, kOfxImagePropRowBytes) / 4;
+        if (!img.stride) img.stride = img.width() * img.comps;
+        return img.data != nullptr && img.width() > 0 && img.height() > 0;
+    }
+};
+bool connected(OfxImageEffectHandle fx, const char* clip) {
+    OfxImageClipHandle c = nullptr;
+    OfxPropertySetHandle p = nullptr;
+    return gFx->clipGetHandle(fx, clip, &c, &p) == kOfxStatOK && p && getInt(p, kOfxImageClipPropConnected);
+}
+OfxPropertySetHandle clipProps(OfxImageEffectHandle fx, const char* clip) {
+    OfxImageClipHandle c = nullptr;
+    OfxPropertySetHandle p = nullptr;
+    return gFx->clipGetHandle(fx, clip, &c, &p) == kOfxStatOK ? p : nullptr;
+}
+
+// ---------------------------------------------------------------- shot data
+
+using DepthPtr = std::shared_ptr<const DepthMap>;
+
+// Depth of recently seen pictures, so that moving a slider does not run the network again.
+DepthPtr estimateCached(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
+    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)(&cs - kColorSpaces) * 104729;
+    for (size_t i = 0; i < (size_t)w * h * 4; i += 3) { uint32_t v; std::memcpy(&v, rgba + i, 4); key = (key ^ (v >> 6)) * 1099511628211ull; }
+    static std::mutex m;
+    static auto* seen = new std::list<std::pair<uint64_t, DepthPtr>>;
+    {
+        std::lock_guard<std::mutex> l(m);
+        for (auto& e : *seen) if (e.first == key) return e.second;
+    }
+    auto d = std::make_shared<DepthMap>(DepthEngine::get().estimate(rgba, w, h, cs, level));
+    std::lock_guard<std::mutex> l(m);
+    seen->push_front({key, d});
+    if (seen->size() > 12) seen->pop_back();
+    return d;
+}
+
+ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
+    ShotFrame f;
+    int frame = (int)std::lround(time);
+    std::string id = readString(fx, "sceneId");
+    ScenePtr sc = id.empty() ? nullptr : SceneCache::loadScene(id);
+    bool inScene = sc && sc->has(frame);
+    if (s.space == kWorldSpace && sc && !sc->frames.empty()) {
+        f.scene = sc;
+        f.pose = smoothPose(*sc, frame, s.stabilize * 12);
+        f.fov = sc->fov;
+        f.range = sc->range;
+    } else {
+        f.fov = s.fov > 0 ? s.fov : 50;
+        f.range = sc ? sc->range : s.depthRange > 0 ? s.depthRange : 12;
+    }
+    if (s.depthSource == kDepthOff || s.depthSource == kDepthExternal) return f;
+
+    const ColorSpace& cs = kColorSpaces[std::clamp(s.colorSpace, 0, kColorSpaceCount - 1)];
+    int level = s.depthModelSize;
+    if (s.depthSource == kDepthLive || id.empty()) {
+        f.estimate = [&cs, level](const float* p, int w, int h) { return estimateCached(p, w, h, cs, level); };
+        return f;
+    }
+    DepthPtr d = SceneCache::loadDepth(id, frame);
+    if (!d) {
+        f.estimate = [&cs, level, id, frame](const float* p, int w, int h) {
+            auto r = estimateCached(p, w, h, cs, level);
+            SceneCache::saveDepth(id, frame, *r);
+            return r;
+        };
+        return f;
+    }
+    auto align = [&](int k, const DepthMap& m, float& a, float& b) {
+        if (sc && sc->has(k)) { a = sc->at(k).a; b = sc->at(k).b; } else normaliseDepth(m, a, b);
+    };
+    f.hasAlign = true;
+    if (s.deflicker <= 0 || !inScene) { align(frame, *d, f.a, f.b); f.depth = d; return f; }
+
+    // temporal average of the aligned maps, rejecting what moved
+    struct Near { DepthPtr m; float a, b, w; };
+    std::vector<Near> near;
+    for (int k = -2; k <= 2; k++) {
+        DepthPtr m = k ? (sc->has(frame + k) ? SceneCache::loadDepth(id, frame + k) : nullptr) : d;
+        if (!m || m->w != d->w || m->h != d->h) continue;
+        Near n{m, 1, 0, k ? (float)std::pow(s.deflicker, std::abs(k)) : 1.0f};
+        align(frame + k, *m, n.a, n.b);
+        if (k) near.push_back(n); else near.insert(near.begin(), n);
+    }
+    auto out = std::make_shared<DepthMap>(DepthMap{d->w, d->h, std::vector<float>(d->v.size())});
+    float it = (float)(1 / std::max(s.deflickerThreshold, 1e-3));
+    parallelRows(d->h, [&](int y0, int y1) {
+        for (size_t i = (size_t)y0 * d->w; i < (size_t)y1 * d->w; i++) {
+            float c = near[0].a * near[0].m->v[i] + near[0].b, sum = c, ws = 1;
+            for (size_t k = 1; k < near.size(); k++) {
+                float v = near[k].a * near[k].m->v[i] + near[k].b, e = (v - c) * it, w = near[k].w * std::max(0.0f, 1 - e * e);
+                sum += w * v; ws += w;
+            }
+            out->v[i] = sum / ws;
+        }
+    });
+    f.depth = out;
+    return f;
+}
+
+// ---------------------------------------------------------------- actions
+
+OfxStatus describe(OfxImageEffectHandle fx) {
+    OfxPropertySetHandle p = nullptr;
+    gFx->getPropertySet(fx, &p);
+    setStr(p, kOfxPropLabel, "Sylvidia");
+    setStr(p, kOfxPropShortLabel, "Sylvidia");
+    setStr(p, kOfxPropLongLabel, "Sylvidia 3D Light Scattering");
+    setStr(p, kOfxPropPluginDescription, "Depth-aware haze, volumetric light and virtual lights, anchored in the scene.");
+    setStr(p, kOfxImageEffectPluginPropGrouping, "Sylvidia");
+    setStr(p, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextFilter, 0);
+    setStr(p, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextGeneral, 1);
+    setStr(p, kOfxImageEffectPropSupportedPixelDepths, kOfxBitDepthFloat, 0);
+    setInt(p, kOfxImageEffectPropSupportsTiles, 0);
+    setInt(p, kOfxImageEffectPropSupportsMultiResolution, 0);
+    setInt(p, kOfxImageEffectPropTemporalClipAccess, 0);
+    setInt(p, kOfxImageEffectPluginPropHostFrameThreading, 0);
+    setStr(p, kOfxImageEffectPluginRenderThreadSafety, kOfxImageEffectRenderFullySafe);
+    // The host picks one of these. Resolve: CUDA on NVIDIA, Metal on the Mac, OpenCL elsewhere.
+#ifdef __APPLE__
+    setStr(p, kOfxImageEffectPropMetalRenderSupported, "true");
+#else
+    setStr(p, kOfxImageEffectPropCudaRenderSupported, "true");
+    setStr(p, kOfxImageEffectPropCudaStreamSupported, "true");
+    setStr(p, kOfxImageEffectPropOpenCLRenderSupported, "true");
+#endif
+    return kOfxStatOK;
+}
+
+OfxStatus describeInContext(OfxImageEffectHandle fx) {
+    for (const char* name : {kOfxImageEffectSimpleSourceClipName, kDepthClip, kOfxImageEffectOutputClipName}) {
+        OfxPropertySetHandle p = nullptr;
+        if (gFx->clipDefine(fx, name, &p) != kOfxStatOK) return kOfxStatErrMissingHostFeature;
+        setStr(p, kOfxImageEffectPropSupportedComponents, kOfxImageComponentRGBA, 0);
+        setInt(p, kOfxImageEffectPropSupportsTiles, 0);
+        if (name == kDepthClip) { setInt(p, kOfxImageClipPropOptional, 1); setStr(p, kOfxPropLabel, "External Depth"); }
+    }
+    Definer d{paramSet(fx), ""};
+    Settings s;
+    visitParams(d, s);
+    auto p = d.define(kOfxParamTypeString, "sceneId", "Analysis Id", nullptr);
+    setInt(p, kOfxParamPropSecret, 1);
+    setInt(p, kOfxParamPropAnimates, 0);
+    setStr(p, kOfxParamPropDefault, "");
+    return kOfxStatOK;
+}
+
+void showError(OfxImageEffectHandle fx, const std::string& s) {
+    logLine(s);
+    if (gMsg) gMsg->message(fx, kOfxMessageError, "", "%s", s.c_str());
+}
+
+std::string analyze(OfxImageEffectHandle fx, double time) {
+    Settings s = readSettings(fx, time);
+    const ColorSpace& cs = kColorSpaces[std::clamp(s.colorSpace, 0, kColorSpaceCount - 1)];
+    auto cp = clipProps(fx, kOfxImageEffectSimpleSourceClipName);
+    if (!cp) throw std::runtime_error("no source clip");
+    double par = getDbl(cp, kOfxImagePropPixelAspectRatio, 1);
+    if (!(par > 0)) par = 1;
+    int first = (int)std::ceil(getDbl(cp, kOfxImageEffectPropFrameRange, 0, 0)), last = (int)std::floor(getDbl(cp, kOfxImageEffectPropFrameRange, 0, 1));
+    if (readInt(fx, "rangeMode", time, 0) == 1) {
+        first = std::max(first, readInt(fx, "rangeStart", time, first));
+        last = std::min(last, readInt(fx, "rangeEnd", time, last));
+    }
+    if (last < first) throw std::runtime_error("the frame range is empty");
+    if (last - first > 100000) throw std::runtime_error("the host reports no usable clip length, set a custom range");
+    if (!DepthEngine::get().available()) throw std::runtime_error(DepthEngine::get().error());
+
+    const std::string id = SceneCache::newId();
+    struct Progress {
+        OfxImageEffectHandle fx;
+        bool on;
+        explicit Progress(OfxImageEffectHandle f) : fx(f) { on = gProgress && gProgress->progressStart(fx, "Sylvidia: analyzing scene") == kOfxStatOK; }
+        bool step(double v) { return !on || gProgress->progressUpdate(fx, v) != kOfxStatReplyNo; }
+        ~Progress() { if (on) gProgress->progressEnd(fx); }
+    } progress(fx);
+
+    std::unique_ptr<SceneBuilder> builder;
+    const int count = last - first + 1;
+    double aspect = 1;
+    try {
+        for (int f = first; f <= last; f++) {
+            if (gFx->abort && gFx->abort(fx)) throw std::runtime_error("cancelled");
+            if (!progress.step(0.95 * (f - first) / count)) throw std::runtime_error("cancelled");
+            Image src;
+            if (!src.fetch(fx, kOfxImageEffectSimpleSourceClipName, f)) throw std::runtime_error("the host did not deliver frame " + std::to_string(f));
+            const HostImage& im = src.img;
+            const int W = im.width(), H = im.height();
+            aspect = (double)W / H * par;
+            auto cpu = makeCpuBackend();
+            SyParams p{};
+            p.curve = cs.curve;
+            cpu->setParams(p);
+            auto lin = cpu->alloc((size_t)W * H * 4);
+            SyPass q{};
+            q.w = W; q.h = H; q.strideIn = im.stride; q.compsIn = im.comps;
+            cpu->run(Kernel::ingest, q, {cpu->wrap(im.data)}, lin);
+            auto fit = [&](int w, int h) {
+                auto o = cpu->alloc((size_t)w * h * 4);
+                SyPass r{};
+                r.w = w; r.h = h; r.aw = W; r.ah = H;
+                cpu->run(Kernel::resample, r, {lin}, o);
+                return o;
+            };
+            int nw, nh;
+            DepthEngine::inputSize(s.depthModelSize, aspect, nw, nh);
+            auto net = fit(nw, nh);
+            DepthMap d = DepthEngine::get().estimate((const float*)net->native, nw, nh, cs, s.depthModelSize);
+            if (!SceneCache::saveDepth(id, f, d)) throw std::runtime_error("cannot write to " + SceneCache::root());
+
+            const int tw = 512, th = std::clamp((int)std::lround(512 / aspect), 96, 768);
+            auto g = fit(tw, th);
+            auto l = lumaWeights(cs);
+            std::vector<float> gray((size_t)tw * th), color;
+            const float* gp = (const float*)g->native;
+            for (size_t i = 0; i < gray.size(); i++)
+                gray[i] = std::log2(1 + 20 * std::max(0.0f, l[0] * gp[i * 4] + l[1] * gp[i * 4 + 1] + l[2] * gp[i * 4 + 2])) / 6;
+            if (!builder) builder.reset(new SceneBuilder(first, count, aspect));
+            const int gw = 160, gh = std::clamp((int)std::lround(160 / aspect), 32, 240);
+            if (builder->wantsColor(f - first)) {
+                auto c = fit(gw, gh);
+                color.assign((const float*)c->native, (const float*)c->native + (size_t)gw * gh * 4);
+                const float* full = (const float*)lin->native;
+                parallelRows(gh, [&](int a, int b) {
+                    for (int y = a; y < b; y++) for (int x = 0; x < gw; x++) {
+                        float peak = 0;
+                        for (int j = (int)((int64_t)y * H / gh); j < std::max((int)((int64_t)(y + 1) * H / gh), (int)((int64_t)y * H / gh) + 1); j++)
+                            for (int i = (int)((int64_t)x * W / gw); i < std::max((int)((int64_t)(x + 1) * W / gw), (int)((int64_t)x * W / gw) + 1); i++) {
+                                const float* v = full + ((size_t)j * W + i) * 4;
+                                peak = std::max({peak, l[0] * v[0] + l[1] * v[1] + l[2] * v[2], 0.5f * std::max({v[0], v[1], v[2]})});
+                            }
+                        color[((size_t)y * gw + x) * 4 + 3] = peak;
+                    }
+                });
+            }
+            builder->addFrame(gray, tw, th, d, color, gw, gh);
+        }
+        progress.step(0.96);
+        Motion m = (Motion)std::clamp(readInt(fx, "motion", time, 0), 0, 2);
+        Scene sc = builder->solve(m, s.fov, s.depthRange);
+        if (!SceneCache::saveScene(id, sc)) throw std::runtime_error("cannot write to " + SceneCache::root());
+        writeString(fx, "sceneId", id);
+        char msg[256];
+        std::snprintf(msg, sizeof msg, "Frames %d-%d, FOV %.0f, track error %.2f%%, %zuk points, %s", first, last, sc.fov, sc.error, sc.cloud.size() / 1000,
+                      DepthEngine::get().provider().c_str());
+        return msg;
+    } catch (...) {
+        SceneCache::remove(id);
+        throw;
+    }
+}
+
+OfxStatus instanceChanged(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
+    if (getStr(in, kOfxPropType) != kOfxTypeParameter) return kOfxStatReplyDefault;
+    std::string name = getStr(in, kOfxPropName);
+    double time = getDbl(in, kOfxPropTime);
+    if (name == "analyze") {
+        try {
+            writeString(fx, "status", analyze(fx, time));
+        } catch (std::exception& e) {
+            writeString(fx, "status", std::string("Analysis stopped: ") + e.what());
+            if (std::strcmp(e.what(), "cancelled")) showError(fx, std::string("Analysis stopped: ") + e.what());
+        }
+        return kOfxStatOK;
+    }
+    if (name == "clear") {
+        SceneCache::remove(readString(fx, "sceneId"));
+        writeString(fx, "sceneId", "");
+        writeString(fx, "status", "Not analyzed yet");
+        return kOfxStatOK;
+    }
+    if (name == "unload") { DepthEngine::get().unload(); return kOfxStatOK; }
+    static const char* const drive[] = {"space", "depthSource", "motivation", "shaftMode", "boundsOn", "rangeMode", "airMode", "rayMode", "virtualMode"};
+    if (std::find(std::begin(drive), std::end(drive), name) != std::end(drive)) refreshUi(fx, time);
+    return kOfxStatOK;
+}
+
+OfxStatus isIdentity(OfxImageEffectHandle fx, OfxPropertySetHandle in, OfxPropertySetHandle out) {
+    double time = getDbl(in, kOfxPropTime);
+    Settings s = readSettings(fx, time);
+    if (s.view != kViewFinal || s.insetView >= 0 || s.mix > 0 || s.depthToAlpha || s.markSources) return kOfxStatReplyDefault;
+    setStr(out, kOfxPropName, kOfxImageEffectSimpleSourceClipName);
+    setDbl(out, kOfxPropTime, time);
+    return kOfxStatOK;
+}
+
+OfxStatus clipPreferences(OfxImageEffectHandle fx, OfxPropertySetHandle out) {
+    Settings s = readSettings(fx, 0);
+    setInt(out, kOfxImageEffectFrameVarying, s.texStrength > 0 || s.dust > 0 || (s.breakup > 0 && s.breakupSpeed > 0));
+    return kOfxStatOK;
+}
+
+OfxStatus renderAction(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
+    double time = getDbl(in, kOfxPropTime);
+    int win[4];
+    for (int i = 0; i < 4; i++) win[i] = getInt(in, kOfxImageEffectPropRenderWindow, 0, i);
+    Settings s = readSettings(fx, time);
+    Image src, dst, ext;
+    if (!src.fetch(fx, kOfxImageEffectSimpleSourceClipName, time) || !dst.fetch(fx, kOfxImageEffectOutputClipName, time)) return kOfxStatFailed;
+    bool useExt = s.depthSource == kDepthExternal && connected(fx, kDepthClip) && ext.fetch(fx, kDepthClip, time);
+    auto cp = clipProps(fx, kOfxImageEffectSimpleSourceClipName);
+    double fps = cp ? getDbl(cp, kOfxImageEffectPropFrameRate, 24) : 24, par = getDbl(src.h, kOfxImagePropPixelAspectRatio, 1);
+    s.seconds = time / (fps > 0 ? fps : 24);
+    if (!(par > 0)) par = 1;
+
+    ShotFrame shot = shotFor(fx, s, time);
+    if (shot.estimate && !DepthEngine::get().available()) {
+        static std::once_flag once;
+        std::call_once(once, [&] { logLine("no depth estimation: " + DepthEngine::get().error()); });
+        shot.estimate = nullptr;
+    }
+
+    std::unique_ptr<Backend> gpu;
+    if (getInt(in, kOfxImageEffectPropCudaEnabled)) gpu = makeCudaBackend(getPtr(in, kOfxImageEffectPropCudaStream));
+    else if (getInt(in, kOfxImageEffectPropMetalEnabled)) gpu = makeMetalBackend(getPtr(in, kOfxImageEffectPropMetalCommandQueue));
+    else if (getInt(in, kOfxImageEffectPropOpenCLEnabled)) gpu = makeOpenCLBackend(getPtr(in, kOfxImageEffectPropOpenCLCommandQueue));
+    static std::mutex m;
+    static std::string last;
+    auto note = [&](const std::string& n) { std::lock_guard<std::mutex> l(m); if (n != last) { last = n; logLine("rendering with " + n); } };
+    if (gpu) {
+        try {
+            render(*gpu, s, shot, src.img, useExt ? &ext.img : nullptr, dst.img, win[0], win[1], win[2], win[3], par);
+            note(gpu->name());
+            return kOfxStatOK;
+        } catch (std::exception& e) {
+            logLine(std::string(gpu->name()) + " render failed, using the CPU for this frame: " + e.what());
+        }
+        // The pictures live on the GPU: bring them over, render, send the result back.
+        std::vector<float> a((size_t)src.img.stride * src.img.height()), b((size_t)dst.img.stride * dst.img.height()), c;
+        gpu->download(gpu->wrap(src.img.data), a.data(), a.size());
+        gpu->download(gpu->wrap(dst.img.data), b.data(), b.size());
+        HostImage si = src.img, di = dst.img, ei = ext.img;
+        si.data = a.data(); di.data = b.data();
+        if (useExt) { c.resize((size_t)ei.stride * ei.height()); gpu->download(gpu->wrap(ei.data), c.data(), c.size()); ei.data = c.data(); }
+        auto cpu = makeCpuBackend();
+        render(*cpu, s, shot, si, useExt ? &ei : nullptr, di, win[0], win[1], win[2], win[3], par);
+        gpu->upload(gpu->wrap(dst.img.data), b.data(), b.size());
+        gpu->finish();
+        return kOfxStatOK;
+    }
+    auto cpu = makeCpuBackend();
+    render(*cpu, s, shot, src.img, useExt ? &ext.img : nullptr, dst.img, win[0], win[1], win[2], win[3], par);
+    note("CPU");
+    return kOfxStatOK;
+}
+
+OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle in, OfxPropertySetHandle out) {
+    auto fx = (OfxImageEffectHandle)handle;
+    try {
+        if (!std::strcmp(action, kOfxActionLoad)) {
+            if (!gHost) return kOfxStatErrMissingHostFeature;
+            gFx = (const OfxImageEffectSuiteV1*)gHost->fetchSuite(gHost->host, kOfxImageEffectSuite, 1);
+            gProp = (const OfxPropertySuiteV1*)gHost->fetchSuite(gHost->host, kOfxPropertySuite, 1);
+            gParam = (const OfxParameterSuiteV1*)gHost->fetchSuite(gHost->host, kOfxParameterSuite, 1);
+            gMsg = (const OfxMessageSuiteV1*)gHost->fetchSuite(gHost->host, kOfxMessageSuite, 1);
+            gProgress = (const OfxProgressSuiteV1*)gHost->fetchSuite(gHost->host, kOfxProgressSuite, 1);
+            return gFx && gProp && gParam ? kOfxStatOK : kOfxStatErrMissingHostFeature;
+        }
+        if (!std::strcmp(action, kOfxActionUnload)) { DepthEngine::get().unload(); return kOfxStatOK; }
+        if (!std::strcmp(action, kOfxActionDescribe)) return describe(fx);
+        if (!std::strcmp(action, kOfxImageEffectActionDescribeInContext)) return describeInContext(fx);
+        if (!std::strcmp(action, kOfxActionCreateInstance)) { refreshUi(fx, 0); return kOfxStatOK; }
+        if (!std::strcmp(action, kOfxActionInstanceChanged)) return instanceChanged(fx, in);
+        if (!std::strcmp(action, kOfxImageEffectActionIsIdentity)) return isIdentity(fx, in, out);
+        if (!std::strcmp(action, kOfxImageEffectActionGetClipPreferences)) return clipPreferences(fx, out);
+        if (!std::strcmp(action, kOfxImageEffectActionRender)) return renderAction(fx, in);
+    } catch (std::bad_alloc&) {
+        logLine("out of memory");
+        return kOfxStatErrMemory;
+    } catch (std::exception& e) {
+        logLine(std::string(action) + ": " + e.what());
+        return kOfxStatFailed;
+    }
+    return kOfxStatReplyDefault;
+}
+
+OfxPlugin gPlugin = {kOfxImageEffectPluginApi, 1, "com.songsongfilm.Sylvidia", SY_VERSION_MAJOR, SY_VERSION_MINOR,
+                     [](OfxHost* h) { gHost = h; }, mainEntry};
+} // namespace
+
+SY_EXPORT int OfxGetNumberOfPlugins(void) { return 1; }
+SY_EXPORT OfxPlugin* OfxGetPlugin(int n) { return n == 0 ? &gPlugin : nullptr; }
+SY_EXPORT OfxStatus OfxSetHost(const OfxHost* h) { gHost = const_cast<OfxHost*>(h); return kOfxStatOK; }

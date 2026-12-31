@@ -1,0 +1,15 @@
+# cmake -DOUT=file.cpp -DSRC=dir -P Embed.cmake : kernel sources as byte arrays
+file(READ "${SRC}/SyShared.h" a HEX)
+file(READ "${SRC}/SyKernels.h" b HEX)
+file(READ "${SRC}/SyKernels.ptx" c HEX)
+set(text "// generated\nnamespace sy {\n")
+foreach(pair "kKernelSource;${a}0a${b}" "kKernelPtx;${c}")
+  list(GET pair 0 name)
+  list(GET pair 1 hex)
+  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," hex "${hex}")
+  string(REGEX REPLACE "(0x0a,)" "\\1\n" hex "${hex}")
+  string(APPEND text "extern const unsigned char ${name}[];\nextern const unsigned ${name}Size;\n"
+    "const unsigned char ${name}[] = {${hex}0};\nconst unsigned ${name}Size = sizeof(${name}) - 1;\n")
+endforeach()
+string(APPEND text "}\n")
+file(WRITE "${OUT}" "${text}")
