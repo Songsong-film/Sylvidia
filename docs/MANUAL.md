@@ -173,8 +173,8 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | **Airlight Luminance** | 1 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
 | **Airlight Falloff** | 0.35 | 0 ~ 1 | 낮으면 빛이 공간 전체로 퍼지고, 높으면 광원 가까이에 머뭅니다. |
 | **Halo Luminance**<br>**Halo Falloff** | 0.25<br>0.35 | 0 ~ 2<br>0 ~ 1 | 밝은 부분에 바로 붙는 좁은 번짐의 밝기와 크기입니다. Falloff가 높을수록 작아집니다. |
-| **Particle Type (3D)** | Uniform | 선택 | 공기 입자의 종류입니다. `Uniform`은 모든 방향으로 고르게, `Fine Mist`는 앞뒤로 조금 더, `Haze / Smoke`는 광원을 마주 볼 때 가장 강하게 빛납니다. **`Haze / Smoke`는 훨씬 밝아지므로 Airlight Luminance를 0.2 정도로 낮추고 시작하세요.** 3D에서만 동작합니다. |
-| **Saturation** | 1 | 0 ~ 2 | 공기 산란의 채도입니다. Halo와 빛줄기에는 영향을 주지 않습니다. |
+| **Particle Type (3D)** | Uniform | 선택 | 공기 입자의 종류입니다. `Uniform`은 모든 방향으로 고르게, `Fine Mist`는 앞뒤로 조금 더, `Haze / Smoke`는 광원을 마주 볼 때 가장 강하게 빛납니다. 3D의 공기 산란, 빛줄기, Virtual Light에 모두 적용됩니다. **`Haze / Smoke`는 광원 쪽을 볼 때 훨씬 밝아지므로 Airlight Luminance를 0.2 정도로 낮추고, 빛줄기와 Virtual Light를 쓰고 있으면 각각의 Luminance도 함께 낮추세요.** |
+| **Saturation** | 1 | 0 ~ 2 | 공기 산란과 Virtual Light의 채도입니다. Halo와 빛줄기에는 영향을 주지 않습니다. |
 | **Airlight Color**<br>**Airlight Temperature**<br>**Airlight Tint**<br>**Airlight RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700 ~ 15000<br>-1 ~ 1<br>색상 | 공기 산란의 색입니다. `Use Scene`은 광원의 색을 그대로 씁니다. **`Color Temperature`나 `RGB`로 바꾸면 Virtual Light의 빛도 이 색을 따릅니다.** |
 
 ### Air Texture
@@ -340,7 +340,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | Effects 목록에 Sylvidia가 없음 | 폴더 전체를 복사했는지, 위치가 맞는지 확인하고 Resolve를 다시 시작합니다. macOS는 [공증 안내](#1-설치)를 봅니다. |
 | 효과가 전혀 보이지 않음 | `Light Sources` 화면이 검으면 Threshold를 낮추거나 `Ambient`로 바꿉니다. Mix와 Density가 0이 아닌지 봅니다. |
 | 화면 전체가 하얗게 뜸 | Color Space가 맞는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
-| `Haze / Smoke`로 바꾸자 너무 밝음 | Airlight Luminance를 0.2 정도로 낮춥니다. |
+| `Haze / Smoke`로 바꾸자 너무 밝음 | Airlight Luminance를 0.2 정도로 낮춥니다. 빛줄기나 가상 조명이 밝으면 Volumetric Light와 Virtual Light의 Luminance도 각각 낮춥니다. |
 | 헤이즈가 깜박임 | Analyze Scene을 했는지, Depth Source가 `Stable`인지, 분석 범위 안인지 봅니다. 그래도 남으면 Deflicker Strength를 올립니다. |
 | 물체 가장자리에 띠가 보임 | Edge Refinement, Contract / Expand를 조절하거나 Depth Detail을 올려 다시 분석합니다. |
 | 움직이는 물체 뒤에 잔상이 남음 | Deflicker Threshold를 낮춥니다. |
