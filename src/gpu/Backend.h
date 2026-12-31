@@ -44,6 +44,8 @@ std::unique_ptr<Backend> makeCudaBackend(void* stream);
 std::unique_ptr<Backend> makeOpenCLBackend(void* commandQueue);
 std::unique_ptr<Backend> makeMetalBackend(void* commandQueue);
 
+extern void (*backendLog)(const std::string&);   // set by the plug-in; may be called from a driver thread
+
 void parallelRows(int rows, const std::function<void(int, int)>& body); // body(first, last)
 
 } // namespace sy

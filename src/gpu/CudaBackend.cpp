@@ -31,6 +31,7 @@ struct Api {
     CUresult (CU_CALL *memcpyHtoD)(CUdeviceptr, const void*, size_t);
     CUresult (CU_CALL *memcpyDtoH)(void*, CUdeviceptr, size_t);
     CUresult (CU_CALL *streamSync)(CUstream);
+    CUresult (CU_CALL *ctxSync)();
     CUresult (CU_CALL *launch)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, CUstream, void**, void**);
     bool ok = false;
 };
@@ -57,6 +58,7 @@ const Api& api() {
         get(r.memcpyHtoD, "cuMemcpyHtoD_v2");
         get(r.memcpyDtoH, "cuMemcpyDtoH_v2");
         get(r.streamSync, "cuStreamSynchronize");
+        get(r.ctxSync, "cuCtxSynchronize");
         get(r.launch, "cuLaunchKernel");
         return r;
     }();
@@ -156,6 +158,11 @@ public:
         // Without a host stream the default stream was used; the host expects finished work then.
         if (!key_.second) check(api().streamSync(nullptr), "cuStreamSynchronize");
         for (CUdeviceptr p : pool().sweep(key_)) api().memFree(p);
+        // Blocks of other streams in this context. A stream handle may be gone by now, so wait
+        // for the context instead. Other contexts are left alone: they may have been destroyed.
+        auto idle = pool().sweepIdle(key_, [&](const Key& k) { return k.first == key_.first; });
+        if (!idle.empty()) check(api().ctxSync(), "cuCtxSynchronize");
+        for (CUdeviceptr p : idle) api().memFree(p);
     }
 };
 } // namespace

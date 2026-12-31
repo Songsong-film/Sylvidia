@@ -3,7 +3,7 @@
 DaVinci Resolve용 3D Light Scattering OpenFX 플러그인입니다. 장면의 깊이와 카메라 움직임을 분석해서, 빛의 산란(헤이즈), 빛줄기, 가상 조명, 먼지를 화면이 아니라 장면 공간에 놓습니다.
 
 - **Windows**, **macOS** (Apple Silicon, Intel), **Linux** 지원
-- GPU 렌더링: NVIDIA는 **CUDA**, Mac은 **Metal**, 그 외에는 **OpenCL**. GPU 처리가 실패하면 그 프레임은 CPU로 렌더합니다.
+- GPU 렌더링: NVIDIA는 **CUDA**, Mac은 **Metal**, 그 외에는 **OpenCL**. GPU 처리가 실패하면 그 프레임은 CPU로 렌더합니다. GPU에 아예 연결할 수 없으면 Resolve에 GPU 렌더 실패를 알립니다.
 - 산란 계산은 모두 scene linear에서 이루어지며 DaVinci Intermediate, ACES, 주요 카메라 로그를 지원합니다.
 
 > 0.1.0은 첫 개발 버전입니다. 검증된 범위는 [아래](#검증-상태)를 확인하세요.
@@ -56,6 +56,7 @@ Resolve의 Depth Map처럼 외부에서 만든 깊이를 쓰려면 노드에 OFX
 - 분석은 장면이 고정되어 있다고 가정합니다. 카메라와 따로 움직이는 광원은 3D 헤이즈에 정확히 반영되지 않으니 Screen Space를 쓰세요.
 - 깊이는 한 대의 카메라 영상에서 추정한 상대값입니다. 실제 거리가 아니며, 유리와 거울에서는 틀릴 수 있습니다.
 - 분석 결과는 노드마다 `%LOCALAPPDATA%\Sylvidia\Cache`, `~/Library/Caches/Sylvidia`, `~/.cache/Sylvidia`에 저장됩니다. 다른 위치를 쓰려면 환경 변수 `SYLVIDIA_CACHE`를 지정합니다. **Clear Analysis**는 이 노드를 복사한 노드가 함께 쓰는 결과도 지웁니다.
+- 분석 후 상태에 `Every frame was the same picture`가 나오면 정지 화면이거나, Resolve가 다른 시간의 프레임을 주지 않은 것입니다. 움직이는 클립에서 나오면 알려 주세요.
 - 문제가 생기면 환경 변수 `SYLVIDIA_LOG`에 파일 경로를 지정하고 Resolve를 실행하세요. 어떤 GPU로 렌더했는지와 오류가 기록됩니다.
 
 ## 검증 상태

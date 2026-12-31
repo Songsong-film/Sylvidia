@@ -27,6 +27,11 @@ struct MtlBuffer : Buffer {
     }
 };
 
+std::string failure(id<MTLCommandBuffer> b) {
+    NSString* why = [[b error] localizedDescription];
+    return std::string("Metal: command buffer failed: ") + (why ? [why UTF8String] : "no reason given");
+}
+
 class MetalBackend : public Backend {
     id<MTLCommandQueue> q_;
     id<MTLDevice> dev_;
@@ -70,12 +75,16 @@ class MetalBackend : public Backend {
     }
     void submit(bool wait) {
         if (!cb_) return;
+        if (!wait) // errors turn up after the render call has returned
+            [cb_ addCompletedHandler:^(id<MTLCommandBuffer> b) {
+                if ([b status] == MTLCommandBufferStatusError && backendLog) backendLog(failure(b));
+            }];
         [cb_ commit];
-        bool failed = false;
-        if (wait) { [cb_ waitUntilCompleted]; failed = [cb_ status] == MTLCommandBufferStatusError; }
+        std::string failed;
+        if (wait) { [cb_ waitUntilCompleted]; if ([cb_ status] == MTLCommandBufferStatusError) failed = failure(cb_); }
         [cb_ release];
         cb_ = nil;
-        if (failed) throw std::runtime_error("Metal: command buffer failed");
+        if (!failed.empty()) throw std::runtime_error(failed);
     }
     BufferPtr shared(const void* data, size_t bytes) {
         auto b = std::make_shared<MtlBuffer>();
@@ -149,6 +158,8 @@ public:
     void finish() override {
         submit(false);
         for (id<MTLBuffer> b : pool().sweep(key())) [b release];
+        // Command buffers retain what they use, so releasing is safe at any time.
+        for (id<MTLBuffer> b : pool().sweepIdle(key(), [](const Key&) { return true; })) [b release];
     }
 };
 } // namespace

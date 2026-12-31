@@ -195,6 +195,8 @@ public:
     void finish() override {
         check(api().flush(q_), "clFlush");
         for (cl_mem m : pool().sweep({ctx_, q_})) api().releaseMem(m);
+        // The driver keeps a released buffer until the commands using it are done.
+        for (cl_mem m : pool().sweepIdle({ctx_, q_}, [](const Key&) { return true; })) api().releaseMem(m);
     }
 };
 } // namespace

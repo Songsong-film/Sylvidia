@@ -21,6 +21,8 @@ const Fn kTable[] = {SY_KERNEL_LIST(SY_ENTRY)};
 static_assert(sizeof(kTable) / sizeof(kTable[0]) == (size_t)Kernel::count, "kernel list out of sync");
 } // namespace cpu
 
+void (*backendLog)(const std::string&) = nullptr;
+
 void parallelRows(int rows, const std::function<void(int, int)>& body) {
     int n = std::min<int>(std::max(1u, std::thread::hardware_concurrency()), (rows + 7) / 8);
     if (n <= 1) { body(0, rows); return; }

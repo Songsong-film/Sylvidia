@@ -642,6 +642,15 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     sc.aspect = aspect_;
     if (!n_) return sc;
     bool still = motion == Motion::Static;
+    if (!still) { // without movement in the picture there is nothing to learn about the lens or the path
+        std::vector<double> moved;
+        for (auto& tr : tracks_) {
+            double far = 0;
+            for (auto& o : tr.obs) far = std::max(far, (double)std::hypot(o.x - tr.obs[0].x, (o.y - tr.obs[0].y) / aspect_));
+            if (tr.obs.size() > 1) moved.push_back(far);
+        }
+        still = moved.empty() || median(moved) < 0.001;
+    }
     double bf = fov > 0 ? fov : 50, br = range > 0 ? range : 12;
     if (!still && n_ > 2 && (fov <= 0 || range <= 0)) {
         int step = std::max(1, n_ / 24);

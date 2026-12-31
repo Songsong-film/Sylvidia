@@ -122,11 +122,14 @@ struct Effect {
     std::vector<std::string> order;
     std::map<std::string, Clip> clips;
 };
+static bool temporalAccess(const Clip& c);
 static struct State {
     int W = 960, H = 540, frames = 24, first = 0;
     std::string gpuName = "cpu";
     Gpu* gpu = nullptr;
     bool inRender = false, external = false, move = true;
+    double now = 0;                     // time of the running action
+    bool frozen = false;                // a host that delivers one frame whatever was asked for
     std::vector<float> photo;           // linear, optional
     std::map<int, std::vector<float>> cache;
     std::vector<float> out;             // encoded, tight
@@ -150,6 +153,8 @@ const int PAD = 32; // extra floats per row, to catch code that ignores the row 
 
 static OfxStatus clipGetImage(OfxImageClipHandle h, OfxTime t, const OfxRectD*, OfxPropertySetHandle* out) {
     Clip* c = (Clip*)h;
+    if (t != S.now && !temporalAccess(*c)) { std::printf("refused frame %g at time %g: no temporal clip access declared\n", t, S.now); return kOfxStatFailed; }
+    if (S.frozen) t = S.now;
     auto* im = new Img;
     im->output = c->name == "Output";
     int stride = S.W * 4 + PAD;
@@ -250,6 +255,11 @@ static const void* fetchSuite(OfxPropertySetHandle, const char* n, int) {
 // ---------------------------------------------------------------- driver
 static OfxPlugin* plug;
 static Effect fx;
+// The standard wants the flag on the effect and on the clip.
+static bool temporalAccess(const Clip& c) {
+    auto on = [](const Props& p) { auto* v = const_cast<Props&>(p).find(kOfxImageEffectPropTemporalClipAccess, 0); return v && v->d == 1; };
+    return on(fx.props) && on(c.props);
+}
 static OfxStatus call(const char* a, Props* in = nullptr, Props* out = nullptr) { return plug->mainEntry(a, &fx, (OfxPropertySetHandle)in, (OfxPropertySetHandle)out); }
 static void need(bool ok, const std::string& what) { std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str()); if (!ok) std::exit(1); }
 
@@ -272,6 +282,7 @@ static void setParam(const std::string& n, double v) {
     if (n == "colorSpace") { S.curve = sy::kColorSpaces[(int)v].curve; S.cache.clear(); }
     Props in; auto p = (OfxPropertySetHandle)&in;
     setS(p, kOfxPropType, 0, kOfxTypeParameter); setS(p, kOfxPropName, 0, n.c_str()); setD(p, kOfxPropTime, 0, S.first);
+    S.now = S.first;
     call(kOfxActionInstanceChanged, &in);
 }
 static double renderFrame(int f, bool mustPass = true) {
@@ -286,6 +297,7 @@ static double renderFrame(int f, bool mustPass = true) {
         setI(p, en, 0, 1); setP(p, qu, 0, S.gpu->queue);
     }
     source(f);
+    S.now = f;
     S.inRender = true;
     auto t0 = std::chrono::steady_clock::now();
     auto st = call(kOfxImageEffectActionRender, &in);
@@ -397,6 +409,13 @@ static void selftest() {
     for (int v : {0, 1, 5}) { fx.params["view"].v[0] = v; renderFrame(5); need(diff(S.out, source(5)) > 1e-4, "render from the analyzed scene, view " + std::to_string(v)); }
     setParam("clear", 0);
     need(fx.params["sceneId"].s.empty(), "clear analysis");
+    S.gpu = nullptr; S.frozen = true;
+    fx.params["rangeMode"].v[0] = 1; fx.params["rangeStart"].v[0] = S.first; fx.params["rangeEnd"].v[0] = S.first + 2;
+    setParam("analyze", 0);
+    std::printf("status: %s\n", fx.params["status"].s.c_str());
+    need(fx.params["status"].s.find("same picture") != std::string::npos, "a host that repeats one frame is reported");
+    need(fx.params["status"].s.find("FOV 50") != std::string::npos, "and no lens is made up from it");
+    setParam("clear", 0);
 }
 
 int main(int argc, char** argv) {

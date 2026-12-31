@@ -324,7 +324,7 @@ OfxStatus describe(OfxImageEffectHandle fx) {
     setStr(p, kOfxImageEffectPropSupportedPixelDepths, kOfxBitDepthFloat, 0);
     setInt(p, kOfxImageEffectPropSupportsTiles, 0);
     setInt(p, kOfxImageEffectPropSupportsMultiResolution, 0);
-    setInt(p, kOfxImageEffectPropTemporalClipAccess, 0);
+    setInt(p, kOfxImageEffectPropTemporalClipAccess, 1);    // Analyze Scene reads the whole clip
     setInt(p, kOfxImageEffectPluginPropHostFrameThreading, 0);
     setStr(p, kOfxImageEffectPluginRenderThreadSafety, kOfxImageEffectRenderFullySafe);
     // The host picks one of these. Resolve: CUDA on NVIDIA, Metal on the Mac, OpenCL elsewhere.
@@ -344,6 +344,7 @@ OfxStatus describeInContext(OfxImageEffectHandle fx) {
         if (gFx->clipDefine(fx, name, &p) != kOfxStatOK) return kOfxStatErrMissingHostFeature;
         setStr(p, kOfxImageEffectPropSupportedComponents, kOfxImageComponentRGBA, 0);
         setInt(p, kOfxImageEffectPropSupportsTiles, 0);
+        if (!std::strcmp(name, kOfxImageEffectSimpleSourceClipName)) setInt(p, kOfxImageEffectPropTemporalClipAccess, 1);
         if (name == kDepthClip) { setInt(p, kOfxImageClipPropOptional, 1); setStr(p, kOfxPropLabel, "External Depth"); }
     }
     Definer d{paramSet(fx), ""};
@@ -388,6 +389,8 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
 
     std::unique_ptr<SceneBuilder> builder;
     const int count = last - first + 1;
+    std::vector<float> before;
+    int repeats = 0;
     double aspect = 1;
     try {
         for (int f = first; f <= last; f++) {
@@ -426,6 +429,8 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
             const float* gp = (const float*)g->native;
             for (size_t i = 0; i < gray.size(); i++)
                 gray[i] = std::log2(1 + 20 * std::max(0.0f, l[0] * gp[i * 4] + l[1] * gp[i * 4 + 1] + l[2] * gp[i * 4 + 2])) / 6;
+            repeats += gray == before;
+            before = gray;
             if (!builder) builder.reset(new SceneBuilder(first, count, aspect));
             const int gw = 160, gh = std::clamp((int)std::lround(160 / aspect), 32, 240);
             if (builder->wantsColor(f - first)) {
@@ -456,6 +461,10 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
         char msg[256];
         std::snprintf(msg, sizeof msg, "Frames %d-%d, FOV %.0f, track error %.2f%%, %zuk points, %s", first, last, sc.fov, sc.error, sc.cloud.size() / 1000,
                       DepthEngine::get().provider().c_str());
+        if (count > 1 && repeats == count - 1) { // a still, or a host that ignores the requested time
+            logLine("analysis: the host delivered the same picture for every frame");
+            return std::string(msg) + ". Every frame was the same picture, so camera motion is unknown";
+        }
         return msg;
     } catch (...) {
         SceneCache::remove(id);
@@ -524,9 +533,15 @@ OfxStatus renderAction(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
     }
 
     std::unique_ptr<Backend> gpu;
-    if (getInt(in, kOfxImageEffectPropCudaEnabled)) gpu = makeCudaBackend(getPtr(in, kOfxImageEffectPropCudaStream));
-    else if (getInt(in, kOfxImageEffectPropMetalEnabled)) gpu = makeMetalBackend(getPtr(in, kOfxImageEffectPropMetalCommandQueue));
-    else if (getInt(in, kOfxImageEffectPropOpenCLEnabled)) gpu = makeOpenCLBackend(getPtr(in, kOfxImageEffectPropOpenCLCommandQueue));
+    try {
+        if (getInt(in, kOfxImageEffectPropCudaEnabled)) gpu = makeCudaBackend(getPtr(in, kOfxImageEffectPropCudaStream));
+        else if (getInt(in, kOfxImageEffectPropMetalEnabled)) gpu = makeMetalBackend(getPtr(in, kOfxImageEffectPropMetalCommandQueue));
+        else if (getInt(in, kOfxImageEffectPropOpenCLEnabled)) gpu = makeOpenCLBackend(getPtr(in, kOfxImageEffectPropOpenCLCommandQueue));
+    } catch (std::exception& e) {
+        // The pictures are in GPU memory that cannot be reached, so only the host can switch to the CPU.
+        logLine(std::string("cannot use the GPU: ") + e.what());
+        return kOfxStatGPURenderFailed;
+    }
     static std::mutex m;
     static std::string last;
     auto note = [&](const std::string& n) { std::lock_guard<std::mutex> l(m); if (n != last) { last = n; logLine("rendering with " + n); } };
@@ -539,17 +554,22 @@ OfxStatus renderAction(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
             logLine(std::string(gpu->name()) + " render failed, using the CPU for this frame: " + e.what());
         }
         // The pictures live on the GPU: bring them over, render, send the result back.
-        std::vector<float> a((size_t)src.img.stride * src.img.height()), b((size_t)dst.img.stride * dst.img.height()), c;
-        gpu->download(gpu->wrap(src.img.data), a.data(), a.size());
-        gpu->download(gpu->wrap(dst.img.data), b.data(), b.size());
-        HostImage si = src.img, di = dst.img, ei = ext.img;
-        si.data = a.data(); di.data = b.data();
-        if (useExt) { c.resize((size_t)ei.stride * ei.height()); gpu->download(gpu->wrap(ei.data), c.data(), c.size()); ei.data = c.data(); }
-        auto cpu = makeCpuBackend();
-        render(*cpu, s, shot, si, useExt ? &ei : nullptr, di, win[0], win[1], win[2], win[3], par);
-        gpu->upload(gpu->wrap(dst.img.data), b.data(), b.size());
-        gpu->finish();
-        return kOfxStatOK;
+        try {
+            std::vector<float> a((size_t)src.img.stride * src.img.height()), b((size_t)dst.img.stride * dst.img.height()), c;
+            gpu->download(gpu->wrap(src.img.data), a.data(), a.size());
+            gpu->download(gpu->wrap(dst.img.data), b.data(), b.size());
+            HostImage si = src.img, di = dst.img, ei = ext.img;
+            si.data = a.data(); di.data = b.data();
+            if (useExt) { c.resize((size_t)ei.stride * ei.height()); gpu->download(gpu->wrap(ei.data), c.data(), c.size()); ei.data = c.data(); }
+            auto cpu = makeCpuBackend();
+            render(*cpu, s, shot, si, useExt ? &ei : nullptr, di, win[0], win[1], win[2], win[3], par);
+            gpu->upload(gpu->wrap(dst.img.data), b.data(), b.size());
+            gpu->finish();
+            return kOfxStatOK;
+        } catch (std::exception& e) {
+            logLine(std::string("CPU fallback failed: ") + e.what());
+            return kOfxStatGPURenderFailed;
+        }
     }
     auto cpu = makeCpuBackend();
     render(*cpu, s, shot, src.img, useExt ? &ext.img : nullptr, dst.img, win[0], win[1], win[2], win[3], par);
@@ -562,6 +582,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
     try {
         if (!std::strcmp(action, kOfxActionLoad)) {
             if (!gHost) return kOfxStatErrMissingHostFeature;
+            backendLog = logLine;
             gFx = (const OfxImageEffectSuiteV1*)gHost->fetchSuite(gHost->host, kOfxImageEffectSuite, 1);
             gProp = (const OfxPropertySuiteV1*)gHost->fetchSuite(gHost->host, kOfxPropertySuite, 1);
             gParam = (const OfxParameterSuiteV1*)gHost->fetchSuite(gHost->host, kOfxParameterSuite, 1);

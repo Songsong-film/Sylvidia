@@ -27,7 +27,8 @@ static bool valid(unsigned long long p) { auto it = mem.upper_bound(p); return i
 API int cuInit(unsigned) { return 0; }
 API int cuDeviceGet(int* d, int) { *d = 0; return 0; }
 API int cuCtxCreate_v2(void** c, unsigned, int) { *c = &ctx; return 0; }
-API int cuCtxGetCurrent(void** c) { *c = &ctx; return 0; }
+API int cuCtxGetCurrent(void** c) { *c = std::getenv("MOCK_CUDA_NO_CONTEXT") ? nullptr : &ctx; return 0; }
+API int cuCtxSynchronize() { return 0; }
 API int cuStreamCreate(void** s, unsigned) { *s = &stream; return 0; }
 API int cuStreamSynchronize(void* s) { if (s && s != &stream) die("unknown stream"); return 0; }
 API int cuModuleLoadDataEx(void** m, const void* ptx, unsigned, int*, void**) {
