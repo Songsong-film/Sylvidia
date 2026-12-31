@@ -1,0 +1,98 @@
+name: Build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (glibc 2.28, Rocky 8 compatible)
+    runs-on: ubuntu-22.04
+    container: almalinux:8
+    steps:
+      - name: Tools
+        run: |
+          dnf install -y -q epel-release dnf-plugins-core
+          dnf config-manager --set-enabled powertools
+          dnf install -y -q gcc-toolset-12 cmake ninja-build git python3
+      - uses: actions/checkout@v4
+      - name: Generated PTX matches the kernels
+        run: python3 scripts/gen_ptx.py --check
+      - name: Build
+        run: |
+          source /opt/rh/gcc-toolset-12/enable
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Test
+        run: cd build && ctest -V
+      - name: Highest glibc symbol
+        run: objdump -T build/Sylvidia.ofx.bundle/Contents/Linux-x86-64/Sylvidia.ofx | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sylvidia-0.1.0-Beta-Linux
+          path: build/Sylvidia.ofx.bundle*/
+          if-no-files-found: error
+
+  opencl:
+    name: OpenCL kernels (PoCL)
+    runs-on: ubuntu-24.04
+    steps:
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build pocl-opencl-icd
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Test
+        run: cd build && ctest -V -R plugin_opencl
+
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -A x64
+          cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release -V
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sylvidia-0.1.0-Beta-Windows
+          path: build/Sylvidia.ofx.bundle*/
+          if-no-files-found: error
+
+  macos:
+    name: macOS (universal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+          cmake --build build --parallel
+      - name: Sign (ad hoc) and check
+        run: |
+          codesign --force --sign - build/Sylvidia.ofx.bundle/Contents/Resources/runtime/macos/libonnxruntime.dylib
+          codesign --force --sign - build/Sylvidia.ofx.bundle
+          codesign --verify --verbose build/Sylvidia.ofx.bundle
+          lipo -info build/Sylvidia.ofx.bundle/Contents/MacOS/Sylvidia.ofx
+      - name: Test
+        run: ctest --test-dir build -V
+      - name: Package
+        run: ditto -c -k --keepParent build/Sylvidia.ofx.bundle Sylvidia-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sylvidia-0.1.0-Beta-macOS
+          path: Sylvidia-macOS.zip
+          if-no-files-found: error
