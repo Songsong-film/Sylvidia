@@ -38,7 +38,7 @@ jobs:
         run: objdump -T build/Sylvidia.ofx.bundle/Contents/Linux-x86-64/Sylvidia.ofx | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
       - uses: actions/upload-artifact@v4
         with:
-          name: Sylvidia-Linux
+          name: Sylvidia-0.1.0-Beta-Linux
           path: build/Sylvidia.ofx.bundle*/
           if-no-files-found: error
 
@@ -68,7 +68,7 @@ jobs:
         run: ctest --test-dir build -C Release -V
       - uses: actions/upload-artifact@v4
         with:
-          name: Sylvidia-Windows
+          name: Sylvidia-0.1.0-Beta-Windows
           path: build/Sylvidia.ofx.bundle*/
           if-no-files-found: error
 
@@ -93,6 +93,6 @@ jobs:
         run: ditto -c -k --keepParent build/Sylvidia.ofx.bundle Sylvidia-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Sylvidia-macOS
+          name: Sylvidia-0.1.0-Beta-macOS
           path: Sylvidia-macOS.zip
           if-no-files-found: error

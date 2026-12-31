@@ -7,5 +7,6 @@
   <key>CFBundleName</key><string>Sylvidia</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
   <key>CFBundleShortVersionString</key><string>@PROJECT_VERSION@</string>
+  <key>CFBundleGetInfoString</key><string>Sylvidia @SY_VERSION_LABEL@</string>
   <key>CFBundleVersion</key><string>@PROJECT_VERSION@</string>
 </dict></plist>

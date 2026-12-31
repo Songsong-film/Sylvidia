@@ -49,8 +49,8 @@ template <class V> void visitParams(V& v, Settings& s) {
     v.real("edgeRefine", "Edge Refinement", s.edgeRefine, 0, 1, "Snaps depth edges to the edges of the full-resolution picture");
     v.real("deflicker", "Deflicker Strength", s.deflicker, 0, 1, "Averages neighboring analyzed frames");
     v.real("deflickerThreshold", "Deflicker Threshold", s.deflickerThreshold, 0.005, 0.5, "Larger differences are treated as motion and left alone. Lower it to remove trails");
-    v.real("nearLimit", "Near Limit", s.nearLimit, 0, 1, "Everything closer than this stays free of haze");
-    v.real("farLimit", "Far Limit", s.farLimit, 0, 1, "Haze reaches full depth here");
+    v.real("nearLimit", "Near Limit", s.nearLimit, 0, 1, "2D and Ambient haze starts behind this distance. For light sources in 3D use Haze Bounds");
+    v.real("farLimit", "Far Limit", s.farLimit, 0, 1, "Haze reaches full depth here, 2D and Ambient");
     v.real("nearFade", "Near Limit Fade", s.nearFade, 0.1, 4, "Shape of the transition behind the near limit", 0.05, 20);
     v.real("soften", "Soften", s.soften, 0, 1, "Blurs the depth map");
     v.real("contract", "Contract / Expand", s.contract, -1, 1, "Shrinks or grows foreground objects in the depth map");
@@ -166,7 +166,7 @@ template <class V> void visitParams(V& v, Settings& s) {
     v.boolean("showCameras", "Show Cameras", s.showCameras, "Draws the camera path, the current camera is orange");
     v.end();
 
-    v.group("gMore", "More", false);
+    v.group("gMore", "More (version " SY_VERSION_LABEL ")", false);
     v.button("unload", "Release Depth Model", "Frees the memory used by the depth network. It loads again when needed");
     v.end();
 }

@@ -317,7 +317,10 @@ OfxStatus describe(OfxImageEffectHandle fx) {
     setStr(p, kOfxPropLabel, "Sylvidia");
     setStr(p, kOfxPropShortLabel, "Sylvidia");
     setStr(p, kOfxPropLongLabel, "Sylvidia 3D Light Scattering");
-    setStr(p, kOfxPropPluginDescription, "Depth-aware haze, volumetric light and virtual lights, anchored in the scene.");
+    setStr(p, kOfxPropVersionLabel, SY_VERSION_LABEL);
+    const int version[3] = {SY_VERSION_MAJOR, SY_VERSION_MINOR, SY_VERSION_PATCH};
+    for (int i = 0; i < 3; i++) setInt(p, kOfxPropVersion, version[i], i);
+    setStr(p, kOfxPropPluginDescription, "Sylvidia " SY_VERSION_LABEL ". Depth-aware haze, volumetric light and virtual lights, anchored in the scene.");
     setStr(p, kOfxImageEffectPluginPropGrouping, "Sylvidia");
     setStr(p, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextFilter, 0);
     setStr(p, kOfxImageEffectPropSupportedContexts, kOfxImageEffectContextGeneral, 1);
@@ -583,6 +586,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
         if (!std::strcmp(action, kOfxActionLoad)) {
             if (!gHost) return kOfxStatErrMissingHostFeature;
             backendLog = logLine;
+            logLine("version " SY_VERSION_LABEL);
             gFx = (const OfxImageEffectSuiteV1*)gHost->fetchSuite(gHost->host, kOfxImageEffectSuite, 1);
             gProp = (const OfxPropertySuiteV1*)gHost->fetchSuite(gHost->host, kOfxPropertySuite, 1);
             gParam = (const OfxParameterSuiteV1*)gHost->fetchSuite(gHost->host, kOfxParameterSuite, 1);

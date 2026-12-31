@@ -434,6 +434,7 @@ int main(int argc, char** argv) {
     plug->setHost(&host);
     need(plug->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr) == kOfxStatOK, "load action");
     need(call(kOfxActionDescribe) == kOfxStatOK, "describe");
+    if (auto* v = fx.props.find(kOfxPropVersionLabel, 0)) std::printf("version %s\n", v->s.c_str());
     Props ctx; setS((OfxPropertySetHandle)&ctx, kOfxImageEffectPropContext, 0, kOfxImageEffectContextFilter);
     auto dic = call(kOfxImageEffectActionDescribeInContext, &ctx);
     need(dic == kOfxStatOK, "describe in context, " + std::to_string(fx.params.size()) + " parameters");
