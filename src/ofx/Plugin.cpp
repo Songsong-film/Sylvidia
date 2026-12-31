@@ -280,29 +280,26 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
         };
         return f;
     }
-    auto align = [&](int k, const DepthMap& m, float& a, float& b) {
-        if (sc && sc->has(k)) { a = sc->at(k).a; b = sc->at(k).b; } else normaliseDepth(m, a, b);
-    };
     f.hasAlign = true;
-    if (s.deflicker <= 0 || !inScene) { align(frame, *d, f.a, f.b); f.depth = d; return f; }
+    if (!inScene) { normaliseDepth(*d, f.a, f.b); f.depth = d; return f; }
+    auto centre = std::make_shared<DepthMap>(alignDepth(*sc, frame, *d));
+    f.depth = centre;                   // a = 1, b = 0
+    if (s.deflicker <= 0) return f;
 
     // temporal average of the aligned maps, rejecting what moved
-    struct Near { DepthPtr m; float a, b, w; };
+    struct Near { DepthMap m; float w; };
     std::vector<Near> near;
-    for (int k = -2; k <= 2; k++) {
-        DepthPtr m = k ? (sc->has(frame + k) ? SceneCache::loadDepth(id, frame + k) : nullptr) : d;
-        if (!m || m->w != d->w || m->h != d->h) continue;
-        Near n{m, 1, 0, k ? (float)std::pow(s.deflicker, std::abs(k)) : 1.0f};
-        align(frame + k, *m, n.a, n.b);
-        if (k) near.push_back(n); else near.insert(near.begin(), n);
+    for (int k : {-2, -1, 1, 2}) {
+        DepthPtr m = sc->has(frame + k) ? SceneCache::loadDepth(id, frame + k) : nullptr;
+        if (m && m->w == d->w && m->h == d->h) near.push_back({alignDepth(*sc, frame + k, *m), (float)std::pow(s.deflicker, std::abs(k))});
     }
-    auto out = std::make_shared<DepthMap>(DepthMap{d->w, d->h, std::vector<float>(d->v.size())});
+    auto out = std::make_shared<DepthMap>(*centre);
     float it = (float)(1 / std::max(s.deflickerThreshold, 1e-3));
     parallelRows(d->h, [&](int y0, int y1) {
         for (size_t i = (size_t)y0 * d->w; i < (size_t)y1 * d->w; i++) {
-            float c = near[0].a * near[0].m->v[i] + near[0].b, sum = c, ws = 1;
-            for (size_t k = 1; k < near.size(); k++) {
-                float v = near[k].a * near[k].m->v[i] + near[k].b, e = (v - c) * it, w = near[k].w * std::max(0.0f, 1 - e * e);
+            float c = centre->v[i], sum = c, ws = 1;
+            for (auto& n : near) {
+                float v = n.m.v[i], e = (v - c) * it, w = n.w * std::max(0.0f, 1 - e * e);
                 sum += w * v; ws += w;
             }
             out->v[i] = sum / ws;
@@ -454,6 +451,8 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
         Scene sc = builder->solve(m, s.fov, s.depthRange);
         if (!SceneCache::saveScene(id, sc)) throw std::runtime_error("cannot write to " + SceneCache::root());
         writeString(fx, "sceneId", id);
+        const std::string why = DepthEngine::get().error();
+        logLine("depth network on " + DepthEngine::get().provider() + (why.empty() ? "" : " (" + why + ")"));
         char msg[256];
         std::snprintf(msg, sizeof msg, "Frames %d-%d, FOV %.0f, track error %.2f%%, %zuk points, %s", first, last, sc.fov, sc.error, sc.cloud.size() / 1000,
                       DepthEngine::get().provider().c_str());

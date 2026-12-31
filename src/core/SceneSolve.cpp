@@ -288,6 +288,7 @@ void SceneBuilder::addFrame(const std::vector<float>& gray, int w, int h, const 
 struct SceneBuilder::Solution {
     std::vector<Pose> pose;
     std::vector<std::array<double, 2>> align;
+    std::vector<std::vector<Sample>> samples;
     double cost = 1e30, medianErr = 0;
 };
 
@@ -301,7 +302,8 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
     S.align.resize(m);
 
     const double kPrior = 3e-5;                         // squared image units per squared relative depth error
-    struct Mark { Vec3 ray; int frame; double inv; double prior; bool init = false; Vec3 X; };
+    const double kLoose = 0.04;                         // the network may be plain wrong about a surface
+    struct Mark { Vec3 ray; int frame; double inv; double prior; bool init = false, adjusted = false; Vec3 X; };
     std::vector<Mark> mark(tracks_.size());
     std::vector<std::vector<int>> vis(m);
     for (size_t t = 0; t < tracks_.size(); t++)
@@ -369,32 +371,43 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
         return {ab[0] * c[0] / p[0], ab[1] + ab[0] * (c[1] - p[1]) / p[0]};
     };
     auto fitAlign = [&](int i, std::array<double, 2> prior) {
-        // disparity(raw) = a raw + b, robust, pulled towards the prediction
-        std::array<double, 2> ab = prior;
-        double r0 = 1 / std::max(1e-9, prior[0]);      // raw units per normalised unit
-        for (int it = 0; it < 14; it++) {
-            const double soft = std::max(0.02, 0.2 * std::pow(0.7, it));
-            double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
-            auto acc = [&](double x, double y, double w) { sw += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y; };
-            for (int t : vis[i]) {
-                const Mark& a = mark[t];
-                const Obs& o = ob(t, i);
-                if (!a.init || a.frame == i || !o.ok) continue;
-                double u, v, z;
-                if (!project(S.pose[i], a.X, u, v, z)) continue;
-                if (std::hypot(u - o.x, (v - o.y) / aspect_) > 0.01) continue;
-                double target = (1 / z - 1) / k, e = (ab[0] * o.d + ab[1] - target) / soft;
-                acc(o.d, target, 1 / (1 + e * e));
-            }
-            // the prior acts like a handful of landmarks spread over the depth range
-            double raw0 = (0.1 - prior[1]) * r0, raw1 = (0.9 - prior[1]) * r0;
-            acc(raw0, 0.1, 1); acc(raw1, 0.9, 1);
-            double det = sw * sxx - sx * sx;
-            if (std::fabs(det) < 1e-12) return prior;
-            ab = {(sw * sxy - sx * sy) / det, (sy * sxx - sx * sxy) / det};
+        // disparity(raw) = a raw + b against the landmarks in view, robust
+        std::vector<std::array<double, 2>> pt;
+        for (int t : vis[i]) {
+            const Mark& a = mark[t];
+            const Obs& o = ob(t, i);
+            double u, v, z;
+            if (!a.init || !o.ok || (a.frame == i && !a.adjusted) || !project(S.pose[i], a.X, u, v, z)) continue;
+            if (std::hypot(u - o.x, (v - o.y) / aspect_) < 0.01) pt.push_back({o.d, (1 / z - 1) / k});
         }
-        if (ab[0] < prior[0] * 0.5 || ab[0] > prior[0] * 2) return prior;
-        return ab;
+        if (pt.size() < 8) return prior;
+        // the prior acts like two landmarks at the ends of the depth range
+        const std::array<double, 2> anchor[2] = {{(0.1 - prior[1]) / std::max(1e-9, prior[0]), 0.1}, {(0.9 - prior[1]) / std::max(1e-9, prior[0]), 0.9}};
+        std::array<double, 2> best = prior;
+        double bestCost = 1e300;
+        // The network sometimes changes its mind between frames, so also start from a plain fit.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            std::array<double, 2> ab = prior;
+            bool ok = true;
+            for (int it = 0; it < 16 && ok; it++) {
+                const double soft = std::max(0.02, 0.2 * std::pow(0.75, it));
+                double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+                auto acc = [&](const std::array<double, 2>& q, double w) { sw += w; sx += w * q[0]; sy += w * q[1]; sxx += w * q[0] * q[0]; sxy += w * q[0] * q[1]; };
+                for (auto& q : pt) {
+                    double e = (ab[0] * q[0] + ab[1] - q[1]) / soft;
+                    acc(q, attempt == 1 && it == 0 ? 1 : 1 / (1 + e * e));
+                }
+                for (auto& q : anchor) acc(q, 0.5);
+                double det = sw * sxx - sx * sx;
+                ok = std::fabs(det) > 1e-12;
+                if (ok) ab = {(sw * sxy - sx * sy) / det, (sy * sxx - sx * sxy) / det};
+            }
+            if (!ok || ab[0] <= 0) continue;
+            double cost = 0;
+            for (auto& q : pt) { double e = (ab[0] * q[0] + ab[1] - q[1]) / 0.04; cost += std::log1p(e * e); }
+            if (cost < bestCost) { bestCost = cost; best = ab; }
+        }
+        return best;
     };
     auto start = [&](int i) {
         for (int t : vis[i]) {
@@ -460,7 +473,7 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
                     for (int i : seen[t]) if (i >= lo && i < hi) s += linear(t, i, o) ? scale * scale * std::log1p(o.e * o.e / (scale * scale)) : 1e-3;
                     const Mark& a = mark[t];
                     double z = toCamera(S.pose[a.frame], a.X)[2], r = (a.prior - 1 / std::max(z, 0.02)) / a.prior;
-                    s += kPrior * r * r;
+                    s += kPrior * kLoose * std::log1p(r * r / kLoose);
                 }
                 return s;
             };
@@ -496,10 +509,11 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
                     const Mark& a = mark[t];
                     const Pose& ap = S.pose[a.frame];
                     double z = std::max(toCamera(ap, a.X)[2], 0.02), r = (a.prior - 1 / z) / a.prior, d = -1 / (z * z) / a.prior;
+                    const double wp = kPrior / (1 + r * r / kLoose);
                     for (int q = 0; q < 3; q++) {
                         double jq = d * ap.R[q * 3 + 2];
-                        bp[q] += kPrior * jq * r;
-                        for (int s = 0; s < 3; s++) V[q * 3 + s] += kPrior * jq * d * ap.R[s * 3 + 2];
+                        bp[q] += wp * jq * r;
+                        for (int s = 0; s < 3; s++) V[q * 3 + s] += wp * jq * d * ap.R[s * 3 + 2];
                     }
                     for (int q = 0; q < 3; q++) V[q * 4] = V[q * 4] * (1 + lambda) + 1e-9;
                     double det = V[0] * (V[4] * V[8] - V[5] * V[7]) - V[1] * (V[3] * V[8] - V[5] * V[6]) + V[2] * (V[3] * V[7] - V[4] * V[6]);
@@ -579,6 +593,8 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
                 } else break;
             }
         }
+        for (size_t t = 0; t < mark.size(); t++) mark[t].adjusted = mark[t].init && seen[t].size() > 3;
+        S.align[0] = fitAlign(0, S.align[0]);
         for (int i = 1; i < m; i++) S.align[i] = fitAlign(i, carry(i));
     }
     std::vector<double> errs;
@@ -593,6 +609,15 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
     }
     S.cost = errs.empty() ? 0 : cost / errs.size();
     S.medianErr = median(errs);
+    if (refine && step == 1) {
+        S.samples.resize(m);
+        for (int i = 0; i < m; i++) for (int t : vis[i]) {
+            const Obs& o = ob(t, i);
+            double u, v, z;
+            if (!mark[t].init || !o.ok || (int)tracks_[t].obs.size() < std::min(5, m) || !project(S.pose[i], mark[t].X, u, v, z)) continue;
+            if (std::hypot(u - o.x, (v - o.y) / aspect_) < 0.004) S.samples[i].push_back({o.x, o.y, o.d, (float)(1 / z)});
+        }
+    }
     return S;
 }
 
@@ -630,6 +655,49 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     sc.fov = bf; sc.range = br; sc.error = s.medianErr * 100;
     sc.frames.resize(n_);
     for (int i = 0; i < n_; i++) { sc.frames[i].pose = s.pose[i]; sc.frames[i].a = (float)s.align[i][0]; sc.frames[i].b = (float)s.align[i][1]; }
+    double unit = 1;
+    // The solve moved surfaces away from the first guess: choose the units again so that the
+    // farthest surface sits at 1 and the disparity uses the range 0..1.
+    if (!still) {
+        std::vector<float> inv;
+        for (auto& key : keys_) for (size_t i = 0; i < key.depth.size(); i += 5)
+            if (!std::isnan(key.depth[i])) inv.push_back((float)((sc.frames[key.index].a * key.depth[i] + sc.frames[key.index].b) * (br - 1) + 1));
+        if (inv.size() > 100) {
+            std::sort(inv.begin(), inv.end());
+            double near = inv[(size_t)(inv.size() * 0.995)], far = std::max((double)inv[(size_t)(inv.size() * 0.02)], near / 80);
+            double nr = std::max(near / far, 1.5);
+            if (near > 0) {
+                for (auto& f : sc.frames) {
+                    double a = f.a * (br - 1) / far, b = (f.b * (br - 1) + 1) / far; // inverse depth in the new units
+                    f.a = (float)(a / (nr - 1)); f.b = (float)((b - 1) / (nr - 1));
+                    for (auto& v : f.pose.t) v *= far;
+                }
+                br = sc.range = nr;
+                unit = far;
+            }
+        }
+    }
+    sc.warp.assign((size_t)n_ * Scene::kGrid, 0.0f);
+    parallelRows(n_, [&](int f0, int f1) {
+        for (int f = f0; f < f1; f++) {
+            struct P { float x, y, d, e; };
+            std::vector<P> pts;
+            for (auto& q : s.samples[f]) {
+                float d = sc.frames[f].a * q.d + sc.frames[f].b, target = (float)((q.inv / unit - 1) / (br - 1));
+                pts.push_back({q.x, q.y, d, std::clamp(target - d, -1.0f, 1.0f)});
+            }
+            float* g = &sc.warp[(size_t)f * Scene::kGrid];
+            for (int z = 0; z < Scene::kGz; z++) for (int y = 0; y < Scene::kGy; y++) for (int x = 0; x < Scene::kGx; x++) {
+                float sum = 0, ws = 0.35f;      // no correction where there is no evidence
+                for (auto& q : pts) {
+                    float dx = q.x * (Scene::kGx - 1) - x, dy = q.y * (Scene::kGy - 1) - y, dz = (q.d - z / (Scene::kGz - 1.0f)) / 0.12f;
+                    float w = std::exp(-0.5f * (dx * dx + dy * dy) / 1.2f - 0.5f * dz * dz);
+                    sum += w * q.e; ws += w;
+                }
+                *g++ = sum / ws;
+            }
+        }
+    });
     if (motion == Motion::Smooth) {
         Scene raw = sc;
         for (int i = 0; i < n_; i++) sc.frames[i].pose = smoothPose(raw, first_ + i, 5);
@@ -638,10 +706,12 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     for (auto& k : keys_) {
         sc.cloudStart.push_back((int)sc.cloud.size());
         const SceneFrame& f = sc.frames[k.index];
+        DepthMap disp{k.gw, k.gh, k.depth};
+        disp = alignDepth(sc, first_ + k.index, disp);
         for (int y = 0; y < k.gh; y++) for (int x = 0; x < k.gw; x++) {
-            float d = k.depth[(size_t)y * k.gw + x];
+            float d = disp.v[(size_t)y * k.gw + x];
             if (std::isnan(d)) continue;
-            double z = 1 / (smooth01(f.a * d + f.b) * (br - 1) + 1);
+            double z = 1 / (smooth01(d) * (br - 1) + 1);
             Vec3 w = toWorld(f.pose, {(2 * (x + 0.5) / k.gw - 1) * tx * z, (2 * (y + 0.5) / k.gh - 1) * ty * z, z});
             const float* c = &k.color[((size_t)y * k.gw + x) * 4];
             sc.cloud.push_back({(float)w[0], (float)w[1], (float)w[2], c[0], c[1], c[2], c[3], (float)(4 * tx * ty * z * z / (k.gw * k.gh))});
@@ -649,6 +719,31 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     }
     sc.cloudStart.push_back((int)sc.cloud.size());
     return sc;
+}
+
+DepthMap alignDepth(const Scene& s, int frame, const DepthMap& raw) {
+    DepthMap o{raw.w, raw.h, std::vector<float>(raw.v.size())};
+    const SceneFrame& f = s.at(frame);
+    const float* g = s.warp.size() == s.frames.size() * Scene::kGrid ? &s.warp[(size_t)(frame - s.first) * Scene::kGrid] : nullptr;
+    const int X = Scene::kGx, Y = Scene::kGy, Z = Scene::kGz;
+    parallelRows(raw.h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; y++) for (int x = 0; x < raw.w; x++) {
+            size_t i = (size_t)y * raw.w + x;
+            float d = f.a * raw.v[i] + f.b;
+            if (g && !std::isnan(d)) {
+                float gx = (x + 0.5f) / raw.w * (X - 1), gy = (y + 0.5f) / raw.h * (Y - 1), gz = std::clamp(d, 0.0f, 1.0f) * (Z - 1);
+                int ix = std::min((int)gx, X - 2), iy = std::min((int)gy, Y - 2), iz = std::min((int)gz, Z - 2);
+                float tx = gx - ix, ty = gy - iy, tz = gz - iz, c = 0;
+                for (int k = 0; k < 8; k++) {
+                    int a = k & 1, b = k >> 1 & 1, e = k >> 2;
+                    c += (a ? tx : 1 - tx) * (b ? ty : 1 - ty) * (e ? tz : 1 - tz) * g[((iz + e) * Y + iy + b) * X + ix + a];
+                }
+                d += c;
+            }
+            o.v[i] = d;
+        }
+    });
+    return o;
 }
 
 Pose smoothPose(const Scene& s, int frame, double sigma) {

@@ -195,7 +195,9 @@ static OfxImageEffectSuiteV1 fxSuite = {
     [](OfxImageEffectHandle h, const char* n, OfxPropertySetHandle* p) -> OfxStatus { auto& c = ((Effect*)h)->clips[n]; c.name = n; if (p) *p = (OfxPropertySetHandle)&c.props; return kOfxStatOK; },
     [](OfxImageEffectHandle h, const char* n, OfxImageClipHandle* c, OfxPropertySetHandle* p) -> OfxStatus {
         auto& m = ((Effect*)h)->clips; auto it = m.find(n); if (it == m.end()) return kOfxStatErrBadHandle;
-        if (c) *c = (OfxImageClipHandle)&it->second; if (p) *p = (OfxPropertySetHandle)&it->second.props; return kOfxStatOK; },
+        if (c) *c = (OfxImageClipHandle)&it->second;
+        if (p) *p = (OfxPropertySetHandle)&it->second.props;
+        return kOfxStatOK; },
     [](OfxImageClipHandle c, OfxPropertySetHandle* p) -> OfxStatus { *p = (OfxPropertySetHandle)&((Clip*)c)->props; return kOfxStatOK; },
     clipGetImage, clipReleaseImage,
     [](OfxImageClipHandle, OfxTime, OfxRectD* r) -> OfxStatus { *r = {0, 0, (double)S.W, (double)S.H}; return kOfxStatOK; },

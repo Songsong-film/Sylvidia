@@ -48,7 +48,7 @@ template <class F> bool writeAtomic(const fs::path& p, F body) {
     if (ec) { std::error_code e2; fs::remove(tmp, e2); return false; }
     return true;
 }
-constexpr uint32_t kDepthMagic = 0x31445953, kSceneMagic = 0x32535953;
+constexpr uint32_t kDepthMagic = 0x31445953, kSceneMagic = 0x33535953;
 } // namespace
 
 std::string SceneCache::root() {
@@ -120,6 +120,9 @@ bool SceneCache::saveScene(const std::string& id, const Scene& s) {
         put(o, s.fov); put(o, s.range); put(o, s.aspect); put(o, s.error);
         put(o, (uint32_t)s.frames.size()); put(o, (uint32_t)s.cloudStart.size()); put(o, (uint32_t)s.cloud.size());
         o.write(reinterpret_cast<const char*>(s.frames.data()), (std::streamsize)(s.frames.size() * sizeof(SceneFrame)));
+        bool warp = s.warp.size() == s.frames.size() * Scene::kGrid;
+        put(o, (uint32_t)warp);
+        if (warp) o.write(reinterpret_cast<const char*>(s.warp.data()), (std::streamsize)(s.warp.size() * sizeof(float)));
         o.write(reinterpret_cast<const char*>(s.cloudStart.data()), (std::streamsize)(s.cloudStart.size() * sizeof(int)));
         o.write(reinterpret_cast<const char*>(s.cloud.data()), (std::streamsize)(s.cloud.size() * sizeof(CloudPoint)));
     });
@@ -142,6 +145,9 @@ ScenePtr SceneCache::loadScene(const std::string& id) {
     s->first = first;
     s->frames.resize(nf); s->cloudStart.resize(nk); s->cloud.resize(nc);
     in.read(reinterpret_cast<char*>(s->frames.data()), (std::streamsize)(nf * sizeof(SceneFrame)));
+    uint32_t warp = 0;
+    if (!get(in, warp) || warp > 1) return nullptr;
+    if (warp) { s->warp.resize((size_t)nf * Scene::kGrid); in.read(reinterpret_cast<char*>(s->warp.data()), (std::streamsize)(s->warp.size() * sizeof(float))); }
     in.read(reinterpret_cast<char*>(s->cloudStart.data()), (std::streamsize)(nk * sizeof(int)));
     in.read(reinterpret_cast<char*>(s->cloud.data()), (std::streamsize)(nc * sizeof(CloudPoint)));
     if (!in) return nullptr;

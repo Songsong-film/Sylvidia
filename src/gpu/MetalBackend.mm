@@ -15,13 +15,14 @@ namespace {
 struct Program {
     id<MTLComputePipelineState> pso[(int)Kernel::count];
 };
-Pool<void*, id<MTLBuffer>>& pool() { static auto* p = new Pool<void*, id<MTLBuffer>>; return *p; }
+using Key = std::pair<void*, void*>; // device, queue
+Pool<Key, id<MTLBuffer>>& pool() { static auto* p = new Pool<Key, id<MTLBuffer>>; return *p; }
 
 struct MtlBuffer : Buffer {
-    void* queue = nullptr;
+    Key key;
     enum { Wrapped, Pooled, Owned } kind = Wrapped;
     ~MtlBuffer() override {
-        if (kind == Pooled) pool().give(queue, bytes, (id<MTLBuffer>)native);
+        if (kind == Pooled) pool().give(key, bytes, (id<MTLBuffer>)native);
         if (kind == Owned) [(id<MTLBuffer>)native release];
     }
 };
@@ -32,6 +33,8 @@ class MetalBackend : public Backend {
     id<MTLCommandBuffer> cb_ = nil;
     Program* prog_ = nullptr;
     BufferPtr params_, dummy_;
+
+    Key key() const { return {(void*)dev_, (void*)q_}; }
 
     void loadProgram() {
         static std::mutex m;
@@ -101,9 +104,9 @@ public:
         auto b = std::make_shared<MtlBuffer>();
         b->bytes = floats * sizeof(float);
         id<MTLBuffer> h = nil;
-        if (!pool().take((void*)q_, b->bytes, h)) h = [dev_ newBufferWithLength:b->bytes options:MTLResourceStorageModePrivate];
+        if (!pool().take(key(), b->bytes, h)) h = [dev_ newBufferWithLength:b->bytes options:MTLResourceStorageModePrivate];
         if (!h) throw std::runtime_error("Metal: allocation failed");
-        b->native = (void*)h; b->queue = (void*)q_; b->kind = MtlBuffer::Pooled;
+        b->native = (void*)h; b->key = key(); b->kind = MtlBuffer::Pooled;
         return b;
     }
     BufferPtr wrap(void* p) override {
@@ -145,7 +148,7 @@ public:
     }
     void finish() override {
         submit(false);
-        for (id<MTLBuffer> b : pool().sweep((void*)q_)) [b release];
+        for (id<MTLBuffer> b : pool().sweep(key())) [b release];
     }
 };
 } // namespace

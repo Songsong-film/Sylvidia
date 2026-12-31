@@ -85,13 +85,15 @@ void check(cl_int r, const std::string& what) {
     if (r) throw std::runtime_error("OpenCL: " + what + " failed, error " + std::to_string(r));
 }
 
-Pool<cl_command_queue, cl_mem>& pool() { static auto* p = new Pool<cl_command_queue, cl_mem>; return *p; }
+// Pooled buffers keep their context alive, so a context pointer in the key is never reused.
+using Key = std::pair<cl_context, cl_command_queue>;
+Pool<Key, cl_mem>& pool() { static auto* p = new Pool<Key, cl_mem>; return *p; }
 
 struct ClBuffer : Buffer {
-    cl_command_queue queue = nullptr;
+    Key key;
     enum { Wrapped, Pooled, Released } kind = Wrapped;
     ~ClBuffer() override {
-        if (kind == Pooled) pool().give(queue, bytes, (cl_mem)native);
+        if (kind == Pooled) pool().give(key, bytes, (cl_mem)native);
         if (kind == Released) api().releaseMem((cl_mem)native);
     }
 };
@@ -144,12 +146,12 @@ public:
         auto b = std::make_shared<ClBuffer>();
         b->bytes = floats * sizeof(float);
         cl_mem h = nullptr;
-        if (!pool().take(q_, b->bytes, h)) {
+        if (!pool().take({ctx_, q_}, b->bytes, h)) {
             cl_int e = 0;
             h = api().createBuffer(ctx_, CL_MEM_READ_WRITE, b->bytes, nullptr, &e);
             check(e, "clCreateBuffer");
         }
-        b->native = h; b->queue = q_; b->kind = ClBuffer::Pooled;
+        b->native = h; b->key = {ctx_, q_}; b->kind = ClBuffer::Pooled;
         return b;
     }
     BufferPtr wrap(void* p) override {
@@ -192,7 +194,7 @@ public:
     }
     void finish() override {
         check(api().flush(q_), "clFlush");
-        for (cl_mem m : pool().sweep(q_)) api().releaseMem(m);
+        for (cl_mem m : pool().sweep({ctx_, q_})) api().releaseMem(m);
     }
 };
 } // namespace

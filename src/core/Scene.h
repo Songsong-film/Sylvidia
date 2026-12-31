@@ -38,6 +38,10 @@ struct Scene {
     double aspect = 16.0 / 9;
     double error = 0;               // median reprojection error, percent of image width
     std::vector<SceneFrame> frames;
+    // Per frame, a coarse grid over (x, y, disparity) that bends the network depth onto the
+    // solved 3D points where scale and shift alone cannot.
+    static constexpr int kGx = 12, kGy = 7, kGz = 6, kGrid = kGx * kGy * kGz;
+    std::vector<float> warp;        // frames x kGrid, or empty
     std::vector<int> cloudStart;    // first point of each keyframe, plus end
     std::vector<CloudPoint> cloud;
 
@@ -48,6 +52,9 @@ using ScenePtr = std::shared_ptr<const Scene>;
 
 // Pose with temporal smoothing (Gaussian, sigma in frames)
 Pose smoothPose(const Scene& s, int frame, double sigma);
+
+// Raw network output -> stabilised disparity of a frame inside the scene
+DepthMap alignDepth(const Scene& s, int frame, const DepthMap& raw);
 
 // Percentile normalisation used whenever no scene alignment exists
 void normaliseDepth(const DepthMap& raw, float& a, float& b);
@@ -72,6 +79,7 @@ private:
     struct Track { int start; std::vector<Obs> obs; std::vector<float> patch; }; // patch: first-seen look, against drift
     struct Key { int index; int gw, gh; std::vector<float> color; std::vector<float> depth; };
     struct Solution;
+    struct Sample { float x, y, d, inv; };              // landmark in a frame: raw depth and true inverse depth
     Solution run(double fov, double range, int step, bool still, bool refine) const;
 
     int first_, count_, keyStep_, n_ = 0;
