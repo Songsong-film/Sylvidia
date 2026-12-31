@@ -80,7 +80,8 @@ private:
     struct Key { int index; int gw, gh; std::vector<float> color; std::vector<float> depth; };
     struct Solution;
     struct Sample { float x, y, d, inv; };              // landmark in a frame: raw depth and true inverse depth
-    Solution run(double fov, double range, int step, bool still, bool refine) const;
+    Solution run(double fov, double range, int step, bool still, bool refine,
+                 const std::vector<std::array<double, 2>>* guess = nullptr) const;
 
     int first_, count_, keyStep_, n_ = 0;
     double aspect_;

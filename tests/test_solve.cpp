@@ -7,13 +7,16 @@
 
 using namespace sy;
 
+static int gSeed = 3;
+
 static int run(const char* name, bool move, Motion motion, double fov, double range, double maxPos, double maxRot, double maxDrift) {
     const int N = 60, W = 512, H = 288;
     SceneBuilder b(100, N, (double)W / H);
-    std::mt19937 rng(3);
+    std::mt19937 rng(gSeed);
     std::normal_distribution<float> g(0, 1);
     std::vector<std::array<float, 2>> dist;
     std::vector<std::vector<float>> cs(N), zs(N);
+    std::vector<DepthMap> raws(N);
     parallelRows(N, [&](int a, int e) { for (int f = a; f < e; f++) synth::renderAA(synth::camera(f, move), W, H, cs[f], zs[f]); });
     for (int f = 0; f < N; f++) {
         auto &c = cs[f], &z = zs[f];
@@ -26,7 +29,11 @@ static int run(const char* name, bool move, Motion motion, double fov, double ra
         d.v.resize(z.size());
         for (size_t i = 0; i < z.size(); i++) d.v[i] = s / z[i] + o + 0.006f * g(rng);
         dist.push_back({s, o});
-        b.addFrame(gray, W, H, d, {}, 0, 0);
+        raws[f] = d;
+        const int gw = 128, gh = 72;
+        std::vector<float> small((size_t)gw * gh * 4);
+        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) for (int q = 0; q < 4; q++) small[((size_t)y * gw + x) * 4 + q] = c[((size_t)(y * 4 + 2) * W + x * 4 + 2) * 4 + q];
+        b.addFrame(gray, W, H, d, small, gw, gh);
     }
     Scene sc = b.solve(motion, fov, range);
     // the reconstruction has its own scale: fit it, then compare the paths
@@ -45,23 +52,46 @@ static int run(const char* name, bool move, Motion motion, double fov, double ra
         pos = std::max(pos, std::sqrt(e));
         rot = std::max(rot, std::acos(std::min(1.0, (tr - 1) / 2)) * 57.2958);
     }
-    // Stability of the depth given to a surface 4 m away. Raw maps jump from frame to frame.
-    double jump0 = 0, jump1 = 0, lo = 1e9, hi = -1e9, last0 = 0, last1 = 0;
+    // Stability of the final depth. Near, middle and far surfaces should each keep one value for the
+    // whole shot; what is left after a single inverse depth fit over all frames is drift.
+    double sx = 0, sy = 0, sxx = 0, sxy = 0, sn = 0;
+    std::vector<DepthMap> al(N);
     for (int f = 0; f < N; f++) {
-        double raw = dist[f][0] / 4 + dist[f][1], al = sc.frames[f].a * raw + sc.frames[f].b;
-        if (f) { jump0 += std::fabs(raw - last0) * sc.frames[0].a / (N - 1); jump1 += std::fabs(al - last1) / (N - 1); }
-        last0 = raw; last1 = al; lo = std::min(lo, al); hi = std::max(hi, al);
+        al[f] = alignDepth(sc, 100 + f, raws[f]);
+        for (size_t i = 0; i < zs[f].size(); i += 7) { double x = 1 / zs[f][i], y = al[f].v[i]; sx += x; sy += y; sxx += x * x; sxy += x * y; sn++; }
     }
-    bool ok = (!move || (pos < maxPos * len && rot < maxRot)) && jump1 < 0.1 * jump0 && hi - lo < maxDrift;
+    double A = (sn * sxy - sx * sy) / (sn * sxx - sx * sx), B = (sy - A * sx) / sn;
+    double jump0 = 0, jump1 = 0, drift = 0, last0 = 0;
+    std::array<double, 3> last{}, lo, hi;
+    lo.fill(1e9); hi.fill(-1e9);
+    for (int f = 0; f < N; f++) {
+        std::array<double, 3> sum{}, cnt{};
+        for (size_t i = 0; i < zs[f].size(); i++) {
+            double y = A / zs[f][i] + B;
+            int q = std::clamp((int)(y * 3), 0, 2);
+            sum[q] += al[f].v[i] - y; cnt[q]++;
+        }
+        double raw = (dist[f][0] / 4 + dist[f][1]) * sc.frames[0].a;
+        if (f) jump0 += std::fabs(raw - last0) / (N - 1);
+        last0 = raw;
+        for (int q = 0; q < 3; q++) if (cnt[q] > 500) {
+            double m = sum[q] / cnt[q];
+            if (f) jump1 = jump1 + std::fabs(m - last[q]) / (3 * (N - 1));
+            last[q] = m; lo[q] = std::min(lo[q], m); hi[q] = std::max(hi[q], m);
+            drift = std::max(drift, hi[q] - lo[q]);
+        }
+    }
+    bool ok = (!move || (pos < maxPos * len && rot < maxRot)) && jump1 < 0.1 * jump0 && drift < maxDrift;
     std::printf("%s %-22s fov %.1f range %.1f | path error %.1f%% of %.2f m, rotation %.2f deg, reprojection %.3f%% | depth jump per frame %.4f -> %.4f, drift %.3f\n",
-                ok ? "ok  " : "FAIL", name, sc.fov, sc.range, 100 * pos / std::max(len, 1e-9), len, rot, sc.error, jump0, jump1, hi - lo);
+                ok ? "ok  " : "FAIL", name, sc.fov, sc.range, 100 * pos / std::max(len, 1e-9), len, rot, sc.error, jump0, jump1, drift);
     return !ok;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) gSeed = std::atoi(argv[1]);
     int bad = 0;
-    bad += run("handheld, known lens", true, Motion::Handheld, 50, 0, 0.08, 1.0, 0.06);
-    bad += run("handheld, automatic", true, Motion::Handheld, 0, 0, 0.12, 1.5, 0.06);
+    bad += run("handheld, known lens", true, Motion::Handheld, 50, 0, 0.02, 0.6, 0.04);
+    bad += run("handheld, automatic", true, Motion::Handheld, 0, 0, 0.03, 1.0, 0.05);
     bad += run("locked-off camera", false, Motion::Static, 0, 0, 1, 1, 0.02);
     return bad;
 }
