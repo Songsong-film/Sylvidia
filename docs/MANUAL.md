@@ -175,7 +175,7 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | **Halo Luminance**<br>**Halo Falloff** | 0.25<br>0.35 | 0–2<br>0–1 | 밝은 부분에 바로 붙는 좁은 번짐의 밝기와 크기입니다. Falloff가 높을수록 작아집니다. |
 | **Particle Type (3D)** | Uniform | 선택 | 공기 입자의 종류입니다. `Uniform`은 모든 방향으로 고르게, `Fine Mist`는 앞뒤로 조금 더, `Haze / Smoke`는 광원을 마주 볼 때 가장 강하게 빛납니다. **`Haze / Smoke`는 훨씬 밝아지므로 Airlight Luminance를 0.2 정도로 낮추고 시작하세요.** 3D에서만 동작합니다. |
 | **Saturation** | 1 | 0–2 | 공기 산란의 채도입니다. Halo와 빛줄기에는 영향을 주지 않습니다. |
-| **Airlight Color**<br>**Airlight Temperature**<br>**Airlight Tint**<br>**Airlight RGB** | Use Scene<br>5600<br>0<br>흰색 | Use Scene / Color Temperature / RGB<br>1700–15000<br>-1–1<br>색상 | 공기 산란의 색입니다. `Use Scene`은 광원의 색을 그대로 씁니다. **`Color Temperature`나 `RGB`로 바꾸면 Virtual Light의 빛도 이 색을 따릅니다.** |
+| **Airlight Color**<br>**Airlight Temperature**<br>**Airlight Tint**<br>**Airlight RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700–15000<br>-1–1<br>색상 | 공기 산란의 색입니다. `Use Scene`은 광원의 색을 그대로 씁니다. **`Color Temperature`나 `RGB`로 바꾸면 Virtual Light의 빛도 이 색을 따릅니다.** |
 
 ### Air Texture
 
@@ -229,7 +229,7 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | **Source Proximity Limit** | 1 | 0.01–1 | `Point Source`에서 광원 위치와 이 거리 안에 있는 밝은 부분만 빛줄기를 만듭니다. 1이면 제한이 없습니다. |
 | **Break Up Rays** | 0 | 0–1 | 나뭇잎이나 구름을 지난 것처럼 빛줄기를 쪼갭니다. |
 | **Break Up Scale**<br>**Break Up Softness**<br>**Break Up Speed** | 1<br>0.5<br>0 | 0.1–4<br>0–1<br>0–2 | 틈의 크기, 가장자리의 부드러움, 움직이는 속도입니다. |
-| **Ray Color**<br>**Ray Temperature**<br>**Ray Tint**<br>**Ray RGB** | Use Scene<br>5600<br>0<br>흰색 | Use Scene / Color Temperature / RGB<br>1700–15000<br>-1–1<br>색상 | 빛줄기의 색입니다. `Spot Light`에서 `Use Scene`은 흰색입니다. |
+| **Ray Color**<br>**Ray Temperature**<br>**Ray Tint**<br>**Ray RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700–15000<br>-1–1<br>색상 | 빛줄기의 색입니다. `Spot Light`에서 `Use Scene`은 흰색입니다. |
 
 ### Virtual Light
 
@@ -241,7 +241,7 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | **Position X**<br>**Position Y**<br>**Depth** | 0.5<br>0.8<br>0.5 | -0.5–1.5<br>-0.5–1.5<br>0–1.5 | 조명의 위치입니다. [위치 값](#위치-값)을 보세요. |
 | **Falloff** | 1 | 0–4 | 높을수록 빛이 조명 가까이에 머뭅니다. |
 | **Size** | 0.02 | 0.002–0.3 | 조명의 크기입니다. |
-| **Light Color**<br>**Light Temperature**<br>**Light Tint**<br>**Light RGB** | Use Scene<br>5600<br>0<br>흰색 | Use Scene / Color Temperature / RGB<br>1700–15000<br>-1–1<br>색상 | 조명의 색입니다. `Use Scene`은 3D에서 장면 광원의 평균 색을 따르고, 광원이 없거나 2D이면 흰색입니다. |
+| **Light Color**<br>**Light Temperature**<br>**Light Tint**<br>**Light RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700–15000<br>-1–1<br>색상 | 조명의 색입니다. `Use Scene`은 3D에서 장면 광원의 평균 색을 따르고, 광원이 없거나 2D이면 흰색입니다. |
 | **Mark Sources** | 끔 | 켬/끔 | 가상 조명, `Point Source`, `Spot Light`의 위치에 축을 그립니다. **출력에도 찍히니 렌더 전에 끕니다.** |
 
 ### Dust
