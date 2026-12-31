@@ -119,7 +119,7 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | **Display** | Final | 선택 | 노드가 내보내는 화면입니다. [화면 종류](#4-화면-종류)를 보세요. |
 | **Inset View** | Off | 선택 | 오른쪽 아래에 작은 화면을 하나 더 띄웁니다. **출력에도 그대로 찍히니 최종 렌더 전에 끕니다.** |
 | **Quality** | Standard (1/2) | 선택 | 산란을 계산하는 해상도입니다. 경계는 항상 원본 해상도의 깊이를 따릅니다. |
-| **Mix** | 1 | 0–1 | 원본과 섞는 비율입니다. 0이면 원본 그대로입니다. |
+| **Mix** | 1 | 0 ~ 1 | 원본과 섞는 비율입니다. 0이면 원본 그대로입니다. |
 
 지원하는 색공간은 DaVinci WG/Intermediate, ACEScct, ACEScc, ACEScg, Rec.709(Gamma 2.4, 2.2, Linear), sRGB, Rec.2020 Gamma 2.4, ARRI LogC3(EI 800)과 LogC4, Sony S-Log3, Panasonic V-Log, RED Log3G10, Blackmagic Film Gen 5입니다.
 
@@ -131,10 +131,10 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | **Status** | - | 표시 | 분석 결과를 보여 줍니다. [상태 읽기](#상태-읽기)를 보세요. |
 | **Camera Motion** | Handheld / Complex | 선택 | `Handheld / Complex`는 추적한 그대로, `Smooth`는 경로를 부드럽게 다듬습니다. `Locked Off`는 카메라가 움직이지 않는다고 보고 깊이만 안정화합니다. 분석할 때 쓰입니다. |
 | **Frames** | Whole Clip | 선택 | `Whole Clip`은 클립 전체, `Custom Range`는 아래 두 값 사이만 분석합니다. |
-| **First Frame**<br>**Last Frame** | 0<br>100 | 0–1000000 | `Custom Range`의 첫 프레임과 마지막 프레임입니다. 클립의 프레임 번호는 전체 분석 후 Status의 `Frames`에서 확인할 수 있습니다. |
-| **Lens FOV (0 = Auto)** | 0 | 0–120 | 렌즈의 수평 화각(도)입니다. 0이면 카메라 움직임에서 추정하고, 단서가 부족하면 50도로 둡니다. 렌즈를 알면 직접 넣는 편이 정확합니다. 분석할 때 쓰입니다. |
-| **Far/Near Ratio (0 = Auto)** | 0 | 0–100 | 가장 먼 배경이 가장 가까운 물체보다 몇 배 먼지입니다. 0이면 자동입니다. 카메라가 움직이면 분석이 이 값을 다시 맞춥니다. |
-| **Smooth Camera Path** | 0 | 0–1 | 분석한 카메라 경로에 남은 떨림을 줄입니다. 다시 분석하지 않아도 바로 적용됩니다. |
+| **First Frame**<br>**Last Frame** | 0<br>100 | 0 ~ 1000000 | `Custom Range`의 첫 프레임과 마지막 프레임입니다. 클립의 프레임 번호는 전체 분석 후 Status의 `Frames`에서 확인할 수 있습니다. |
+| **Lens FOV (0 = Auto)** | 0 | 0 ~ 120 | 렌즈의 수평 화각(도)입니다. 0이면 카메라 움직임에서 추정하고, 단서가 부족하면 50도로 둡니다. 렌즈를 알면 직접 넣는 편이 정확합니다. 분석할 때 쓰입니다. |
+| **Far/Near Ratio (0 = Auto)** | 0 | 0 ~ 100 | 가장 먼 배경이 가장 가까운 물체보다 몇 배 먼지입니다. 0이면 자동입니다. 카메라가 움직이면 분석이 이 값을 다시 맞춥니다. |
+| **Smooth Camera Path** | 0 | 0 ~ 1 | 분석한 카메라 경로에 남은 떨림을 줄입니다. 다시 분석하지 않아도 바로 적용됩니다. |
 | **Clear Analysis** | - | 버튼 | 저장된 분석을 지웁니다. 이 노드를 복사해 만든 노드도 같은 분석을 쓰므로 함께 사라집니다. |
 
 ### Depth
@@ -143,13 +143,13 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 |---|---|---|---|
 | **Depth Source** | Stable (analyzed) | 선택 | `Stable`은 분석한 깊이, `Live`는 현재 프레임에서 바로 추정한 깊이, `External`은 두 번째 입력의 깊이를 씁니다. `Off`는 화면 전체를 같은 거리로 봅니다. |
 | **Depth Detail** | Standard | 선택 | 깊이 추정의 해상도입니다. `Finest (tiled)`는 화면을 겹치는 타일로 나눠 세부를 더하며 `Standard`보다 10배쯤 오래 걸립니다. 바꾼 뒤에는 다시 분석합니다. |
-| **Edge Refinement** | 0.6 | 0–1 | 깊이의 경계를 원본 영상의 경계에 맞춥니다. |
-| **Deflicker Strength** | 0.5 | 0–1 | 분석한 앞뒤 두 프레임씩과 평균해 깜박임을 줄입니다. `Stable`에서만 동작합니다. |
-| **Deflicker Threshold** | 0.08 | 0.005–0.5 | 이보다 큰 차이는 움직임으로 보고 평균에서 뺍니다. 움직이는 물체 뒤에 잔상이 보이면 낮춥니다. |
-| **Near Limit**<br>**Far Limit** | 0<br>1 | 0–1 | 깊이의 시작과 끝을 다시 정합니다. 2D와 `Ambient`에서는 Near보다 가까운 곳에 공기 산란이 생기지 않습니다. **3D `Highlights`의 광원 빛은 이 값으로 잘리지 않으니** Haze Bounds를 쓰세요. |
-| **Near Limit Fade** | 1 | 0.1–4 | Near Limit 뒤에서 헤이즈가 늘어나는 모양입니다. 1보다 크면 더 천천히 시작합니다. |
-| **Soften** | 0 | 0–1 | 깊이 맵을 흐리게 합니다. |
-| **Contract / Expand** | 0 | -1–1 | 깊이 맵에서 앞쪽 물체의 영역을 넓히거나(+) 좁힙니다(-). 경계에 띠가 남을 때 씁니다. |
+| **Edge Refinement** | 0.6 | 0 ~ 1 | 깊이의 경계를 원본 영상의 경계에 맞춥니다. |
+| **Deflicker Strength** | 0.5 | 0 ~ 1 | 분석한 앞뒤 두 프레임씩과 평균해 깜박임을 줄입니다. `Stable`에서만 동작합니다. |
+| **Deflicker Threshold** | 0.08 | 0.005 ~ 0.5 | 이보다 큰 차이는 움직임으로 보고 평균에서 뺍니다. 움직이는 물체 뒤에 잔상이 보이면 낮춥니다. |
+| **Near Limit**<br>**Far Limit** | 0<br>1 | 0 ~ 1 | 깊이의 시작과 끝을 다시 정합니다. 2D와 `Ambient`에서는 Near보다 가까운 곳에 공기 산란이 생기지 않습니다. **3D `Highlights`의 광원 빛은 이 값으로 잘리지 않으니** Haze Bounds를 쓰세요. |
+| **Near Limit Fade** | 1 | 0.1 ~ 4 | Near Limit 뒤에서 헤이즈가 늘어나는 모양입니다. 1보다 크면 더 천천히 시작합니다. |
+| **Soften** | 0 | 0 ~ 1 | 깊이 맵을 흐리게 합니다. |
+| **Contract / Expand** | 0 | -1 ~ 1 | 깊이 맵에서 앞쪽 물체의 영역을 넓히거나(+) 좁힙니다(-). 경계에 띠가 남을 때 씁니다. |
 | **External Channel** | RGB | 선택 | 외부 깊이를 읽을 채널입니다. |
 | **External: Near Is White** | 켬 | 켬/끔 | 외부 깊이에서 가까운 곳이 흰색이면 켭니다. |
 | **External: Inverse Depth** | 켬 | 켬/끔 | Resolve의 Depth Map 같은 AI 깊이면 켜고, 3D 프로그램에서 뽑은 거리 패스면 끕니다. |
@@ -164,18 +164,18 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
 | **Motivation** | Highlights | 선택 | `Highlights`는 화면에 보이는 밝은 광원의 빛을 퍼뜨립니다. `Ambient`는 광원이 없는 장면에서 화면 전체의 빛을 퍼뜨립니다. |
-| **Light Source Threshold** | 1.5 | -4–6 | 이보다 밝아야 광원으로 봅니다. 중간 회색을 0으로 하는 스톱 단위입니다. |
-| **Threshold Softness** | 1.5 | 0–4 | 광원으로 넘어가는 구간의 폭(스톱)입니다. |
-| **Source Near Limit** | 0 | 0–1 | 이 깊이보다 가까운 밝은 물체는 광원에서 뺍니다. 앞쪽의 흰 옷이나 자막을 제외할 때 씁니다. |
-| **Density** | 1 | 0–4 | 공기 중 헤이즈의 양입니다. 공기 산란, 빛줄기, 가상 조명이 함께 변합니다. 0으로 해도 Halo는 남습니다. |
-| **Extinction** | 0.35 | 0–2 | 헤이즈가 뒤쪽 영상을 가려 어둡게 하는 정도입니다. |
-| **Depth Response** | 0.6 | 0.1–3 | 거리에 따라 헤이즈가 쌓이는 모양입니다. 1보다 작으면 카메라 가까이부터, 크면 배경 쪽에 쌓입니다. 3D `Highlights`에서는 Extinction에만 영향을 줍니다. |
-| **Airlight Luminance** | 1 | 0–4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
-| **Airlight Falloff** | 0.35 | 0–1 | 낮으면 빛이 공간 전체로 퍼지고, 높으면 광원 가까이에 머뭅니다. |
-| **Halo Luminance**<br>**Halo Falloff** | 0.25<br>0.35 | 0–2<br>0–1 | 밝은 부분에 바로 붙는 좁은 번짐의 밝기와 크기입니다. Falloff가 높을수록 작아집니다. |
+| **Light Source Threshold** | 1.5 | -4 ~ 6 | 이보다 밝아야 광원으로 봅니다. 중간 회색을 0으로 하는 스톱 단위입니다. |
+| **Threshold Softness** | 1.5 | 0 ~ 4 | 광원으로 넘어가는 구간의 폭(스톱)입니다. |
+| **Source Near Limit** | 0 | 0 ~ 1 | 이 깊이보다 가까운 밝은 물체는 광원에서 뺍니다. 앞쪽의 흰 옷이나 자막을 제외할 때 씁니다. |
+| **Density** | 1 | 0 ~ 4 | 공기 중 헤이즈의 양입니다. 공기 산란, 빛줄기, 가상 조명이 함께 변합니다. 0으로 해도 Halo는 남습니다. |
+| **Extinction** | 0.35 | 0 ~ 2 | 헤이즈가 뒤쪽 영상을 가려 어둡게 하는 정도입니다. |
+| **Depth Response** | 0.6 | 0.1 ~ 3 | 거리에 따라 헤이즈가 쌓이는 모양입니다. 1보다 작으면 카메라 가까이부터, 크면 배경 쪽에 쌓입니다. 3D `Highlights`에서는 Extinction에만 영향을 줍니다. |
+| **Airlight Luminance** | 1 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
+| **Airlight Falloff** | 0.35 | 0 ~ 1 | 낮으면 빛이 공간 전체로 퍼지고, 높으면 광원 가까이에 머뭅니다. |
+| **Halo Luminance**<br>**Halo Falloff** | 0.25<br>0.35 | 0 ~ 2<br>0 ~ 1 | 밝은 부분에 바로 붙는 좁은 번짐의 밝기와 크기입니다. Falloff가 높을수록 작아집니다. |
 | **Particle Type (3D)** | Uniform | 선택 | 공기 입자의 종류입니다. `Uniform`은 모든 방향으로 고르게, `Fine Mist`는 앞뒤로 조금 더, `Haze / Smoke`는 광원을 마주 볼 때 가장 강하게 빛납니다. **`Haze / Smoke`는 훨씬 밝아지므로 Airlight Luminance를 0.2 정도로 낮추고 시작하세요.** 3D에서만 동작합니다. |
-| **Saturation** | 1 | 0–2 | 공기 산란의 채도입니다. Halo와 빛줄기에는 영향을 주지 않습니다. |
-| **Airlight Color**<br>**Airlight Temperature**<br>**Airlight Tint**<br>**Airlight RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700–15000<br>-1–1<br>색상 | 공기 산란의 색입니다. `Use Scene`은 광원의 색을 그대로 씁니다. **`Color Temperature`나 `RGB`로 바꾸면 Virtual Light의 빛도 이 색을 따릅니다.** |
+| **Saturation** | 1 | 0 ~ 2 | 공기 산란의 채도입니다. Halo와 빛줄기에는 영향을 주지 않습니다. |
+| **Airlight Color**<br>**Airlight Temperature**<br>**Airlight Tint**<br>**Airlight RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700 ~ 15000<br>-1 ~ 1<br>색상 | 공기 산란의 색입니다. `Use Scene`은 광원의 색을 그대로 씁니다. **`Color Temperature`나 `RGB`로 바꾸면 Virtual Light의 빛도 이 색을 따릅니다.** |
 
 ### Air Texture
 
@@ -183,19 +183,19 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Strength** | 0 | 0–2 | 공기의 불균일함입니다. 0이면 꺼집니다. |
-| **Pivot** | 0.5 | 0–1 | 짙은 곳과 맑은 곳의 균형입니다. 올리면 전체가 맑아지고, 내리면 짙어집니다. |
-| **Scale** | 1 | 0.1–4 | 무늬의 크기입니다. |
-| **Large Pockets** | 0.3 | 0–1 | 크고 느린 농도 변화입니다. |
-| **Wisps** | 0.2 | 0–1 | 실처럼 가는 연기입니다. |
-| **Swirl** | 0.4 | 0–1 | 무늬가 말리는 정도입니다. |
-| **Angle** | 0 | -180–180 | 무늬의 방향(도)입니다. |
-| **Near Fade** | 0.1 | 0–1 | 렌즈 가까이에서 무늬를 약하게 합니다. |
-| **Seed** | 1 | 0–1000 | 무늬를 다른 모양으로 바꿉니다. |
-| **Flow Speed** | 0.3 | 0–3 | 공기가 흐르는 속도입니다. |
-| **Flow X**<br>**Flow Y**<br>**Flow Z** | 1<br>0.1<br>0 | -1–1 | 흐르는 방향입니다. 오른쪽, 위, 카메라에서 멀어지는 쪽이 +입니다. |
-| **Evolution** | 0.3 | 0–3 | 무늬의 모양이 스스로 변하는 속도입니다. |
-| **Vortex Rate**<br>**Vortex Center Depth** | 0<br>0.5 | -3–3<br>0–1 | 세로축을 중심으로 공기를 돌리는 속도와 그 축의 깊이입니다. |
+| **Strength** | 0 | 0 ~ 2 | 공기의 불균일함입니다. 0이면 꺼집니다. |
+| **Pivot** | 0.5 | 0 ~ 1 | 짙은 곳과 맑은 곳의 균형입니다. 올리면 전체가 맑아지고, 내리면 짙어집니다. |
+| **Scale** | 1 | 0.1 ~ 4 | 무늬의 크기입니다. |
+| **Large Pockets** | 0.3 | 0 ~ 1 | 크고 느린 농도 변화입니다. |
+| **Wisps** | 0.2 | 0 ~ 1 | 실처럼 가는 연기입니다. |
+| **Swirl** | 0.4 | 0 ~ 1 | 무늬가 말리는 정도입니다. |
+| **Angle** | 0 | -180 ~ 180 | 무늬의 방향(도)입니다. |
+| **Near Fade** | 0.1 | 0 ~ 1 | 렌즈 가까이에서 무늬를 약하게 합니다. |
+| **Seed** | 1 | 0 ~ 1000 | 무늬를 다른 모양으로 바꿉니다. |
+| **Flow Speed** | 0.3 | 0 ~ 3 | 공기가 흐르는 속도입니다. |
+| **Flow X**<br>**Flow Y**<br>**Flow Z** | 1<br>0.1<br>0 | -1 ~ 1 | 흐르는 방향입니다. 오른쪽, 위, 카메라에서 멀어지는 쪽이 +입니다. |
+| **Evolution** | 0.3 | 0 ~ 3 | 무늬의 모양이 스스로 변하는 속도입니다. |
+| **Vortex Rate**<br>**Vortex Center Depth** | 0<br>0.5 | -3 ~ 3<br>0 ~ 1 | 세로축을 중심으로 공기를 돌리는 속도와 그 축의 깊이입니다. |
 
 ### Volumetric Light
 
@@ -216,20 +216,20 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
 | **Mode** | Off | 선택 | [빛줄기 방식](#빛줄기-방식)을 보세요. |
-| **Luminance** | 1 | 0–5 | 빛줄기의 밝기입니다. Density와 곱해집니다. |
-| **Source X**<br>**Source Y**<br>**Source Depth (3D)** | 0.5<br>1.1<br>1.1 | -0.5–1.5<br>-0.5–1.5<br>0–1.5 | `Point Source`와 `Spot Light`의 위치입니다. Depth는 3D와 `Spot Light`에서만 쓰입니다. |
-| **Aim X (Spot)**<br>**Aim Y (Spot)**<br>**Aim Depth (Spot)** | 0.5<br>0.2<br>0.5 | -0.5–1.5<br>-0.5–1.5<br>0–1.5 | `Spot Light`가 바라보는 지점입니다. |
-| **Cone Angle (Spot)**<br>**Cone Softness (Spot)** | 35<br>0.4 | 1–150<br>0–1 | `Spot Light`가 퍼지는 각도(도)와 가장자리의 부드러움입니다. |
-| **Angle (2D)** | 60 | -180–180 | 2D `Angular`에서 빛이 오는 방향(도)입니다. 0은 오른쪽, 90은 위쪽입니다. |
-| **Pitch (3D)**<br>**Yaw (3D)** | 35<br>20 | -90–90<br>-180–180 | 3D `Angular`에서 빛의 높이와 방향(도)입니다. Yaw 0은 장면 뒤쪽, 180은 카메라 뒤쪽입니다. |
-| **Length** | 0.6 | 0.01–2 | 빛줄기가 닿는 거리입니다. 2D와 3D `Angular`에서 쓰입니다. |
-| **Decay** | 1.5 | 0–8 | 멀어질수록 빛이 약해지는 정도입니다. |
-| **Spread (2D)** | 0.2 | 0–1 | 2D에서 빛줄기가 멀어지며 퍼지는 정도입니다. |
-| **Obstruction** | 0.5 | 0–1 | 물체가 빛을 막는 정도입니다. 2D에서는 앞쪽 물체 위의 빛줄기를 줄이고, 3D에서는 물체의 두께를 두껍게 봅니다. |
-| **Source Proximity Limit** | 1 | 0.01–1 | `Point Source`에서 광원 위치와 이 거리 안에 있는 밝은 부분만 빛줄기를 만듭니다. 1이면 제한이 없습니다. |
-| **Break Up Rays** | 0 | 0–1 | 나뭇잎이나 구름을 지난 것처럼 빛줄기를 쪼갭니다. |
-| **Break Up Scale**<br>**Break Up Softness**<br>**Break Up Speed** | 1<br>0.5<br>0 | 0.1–4<br>0–1<br>0–2 | 틈의 크기, 가장자리의 부드러움, 움직이는 속도입니다. |
-| **Ray Color**<br>**Ray Temperature**<br>**Ray Tint**<br>**Ray RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700–15000<br>-1–1<br>색상 | 빛줄기의 색입니다. `Spot Light`에서 `Use Scene`은 흰색입니다. |
+| **Luminance** | 1 | 0 ~ 5 | 빛줄기의 밝기입니다. Density와 곱해집니다. |
+| **Source X**<br>**Source Y**<br>**Source Depth (3D)** | 0.5<br>1.1<br>1.1 | -0.5 ~ 1.5<br>-0.5 ~ 1.5<br>0 ~ 1.5 | `Point Source`와 `Spot Light`의 위치입니다. Depth는 3D와 `Spot Light`에서만 쓰입니다. |
+| **Aim X (Spot)**<br>**Aim Y (Spot)**<br>**Aim Depth (Spot)** | 0.5<br>0.2<br>0.5 | -0.5 ~ 1.5<br>-0.5 ~ 1.5<br>0 ~ 1.5 | `Spot Light`가 바라보는 지점입니다. |
+| **Cone Angle (Spot)**<br>**Cone Softness (Spot)** | 35<br>0.4 | 1 ~ 150<br>0 ~ 1 | `Spot Light`가 퍼지는 각도(도)와 가장자리의 부드러움입니다. |
+| **Angle (2D)** | 60 | -180 ~ 180 | 2D `Angular`에서 빛이 오는 방향(도)입니다. 0은 오른쪽, 90은 위쪽입니다. |
+| **Pitch (3D)**<br>**Yaw (3D)** | 35<br>20 | -90 ~ 90<br>-180 ~ 180 | 3D `Angular`에서 빛의 높이와 방향(도)입니다. Yaw 0은 장면 뒤쪽, 180은 카메라 뒤쪽입니다. |
+| **Length** | 0.6 | 0.01 ~ 2 | 빛줄기가 닿는 거리입니다. 2D와 3D `Angular`에서 쓰입니다. |
+| **Decay** | 1.5 | 0 ~ 8 | 멀어질수록 빛이 약해지는 정도입니다. |
+| **Spread (2D)** | 0.2 | 0 ~ 1 | 2D에서 빛줄기가 멀어지며 퍼지는 정도입니다. |
+| **Obstruction** | 0.5 | 0 ~ 1 | 물체가 빛을 막는 정도입니다. 2D에서는 앞쪽 물체 위의 빛줄기를 줄이고, 3D에서는 물체의 두께를 두껍게 봅니다. |
+| **Source Proximity Limit** | 1 | 0.01 ~ 1 | `Point Source`에서 광원 위치와 이 거리 안에 있는 밝은 부분만 빛줄기를 만듭니다. 1이면 제한이 없습니다. |
+| **Break Up Rays** | 0 | 0 ~ 1 | 나뭇잎이나 구름을 지난 것처럼 빛줄기를 쪼갭니다. |
+| **Break Up Scale**<br>**Break Up Softness**<br>**Break Up Speed** | 1<br>0.5<br>0 | 0.1 ~ 4<br>0 ~ 1<br>0 ~ 2 | 틈의 크기, 가장자리의 부드러움, 움직이는 속도입니다. |
+| **Ray Color**<br>**Ray Temperature**<br>**Ray Tint**<br>**Ray RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700 ~ 15000<br>-1 ~ 1<br>색상 | 빛줄기의 색입니다. `Spot Light`에서 `Use Scene`은 흰색입니다. |
 
 ### Virtual Light
 
@@ -237,22 +237,22 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Luminance** | 0 | 0–10 | 조명의 밝기입니다. 0이면 꺼집니다. Density와 곱해지므로 Density가 0이면 보이지 않습니다. |
-| **Position X**<br>**Position Y**<br>**Depth** | 0.5<br>0.8<br>0.5 | -0.5–1.5<br>-0.5–1.5<br>0–1.5 | 조명의 위치입니다. [위치 값](#위치-값)을 보세요. |
-| **Falloff** | 1 | 0–4 | 높을수록 빛이 조명 가까이에 머뭅니다. |
-| **Size** | 0.02 | 0.002–0.3 | 조명의 크기입니다. |
-| **Light Color**<br>**Light Temperature**<br>**Light Tint**<br>**Light RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700–15000<br>-1–1<br>색상 | 조명의 색입니다. `Use Scene`은 3D에서 장면 광원의 평균 색을 따르고, 광원이 없거나 2D이면 흰색입니다. |
+| **Luminance** | 0 | 0 ~ 10 | 조명의 밝기입니다. 0이면 꺼집니다. Density와 곱해지므로 Density가 0이면 보이지 않습니다. |
+| **Position X**<br>**Position Y**<br>**Depth** | 0.5<br>0.8<br>0.5 | -0.5 ~ 1.5<br>-0.5 ~ 1.5<br>0 ~ 1.5 | 조명의 위치입니다. [위치 값](#위치-값)을 보세요. |
+| **Falloff** | 1 | 0 ~ 4 | 높을수록 빛이 조명 가까이에 머뭅니다. |
+| **Size** | 0.02 | 0.002 ~ 0.3 | 조명의 크기입니다. |
+| **Light Color**<br>**Light Temperature**<br>**Light Tint**<br>**Light RGB** | Use Scene<br>5600<br>0<br>흰색 | 선택<br>1700 ~ 15000<br>-1 ~ 1<br>색상 | 조명의 색입니다. `Use Scene`은 3D에서 장면 광원의 평균 색을 따르고, 광원이 없거나 2D이면 흰색입니다. |
 | **Mark Sources** | 끔 | 켬/끔 | 가상 조명, `Point Source`, `Spot Light`의 위치에 축을 그립니다. **출력에도 찍히니 렌더 전에 끕니다.** |
 
 ### Dust
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Amount** | 0 | 0–1 | 먼지가 밝게 보이는 정도입니다. 0이면 꺼집니다. 주변의 산란된 빛을 받아 빛납니다. 입자의 수는 Density로 정합니다. |
-| **Size** | 0.3 | 0–1 | 입자의 크기입니다. |
-| **Density** | 0.5 | 0–1 | 공간에 떠 있는 입자의 수입니다. |
-| **Speed** | 0.3 | 0–3 | 떠다니는 속도입니다. |
-| **Seed** | 1 | 0–1000 | 입자의 배치를 바꿉니다. |
+| **Amount** | 0 | 0 ~ 1 | 먼지가 밝게 보이는 정도입니다. 0이면 꺼집니다. 주변의 산란된 빛을 받아 빛납니다. 입자의 수는 Density로 정합니다. |
+| **Size** | 0.3 | 0 ~ 1 | 입자의 크기입니다. |
+| **Density** | 0.5 | 0 ~ 1 | 공간에 떠 있는 입자의 수입니다. |
+| **Speed** | 0.3 | 0 ~ 3 | 떠다니는 속도입니다. |
+| **Seed** | 1 | 0 ~ 1000 | 입자의 배치를 바꿉니다. |
 
 ### Haze Bounds (3D)
 
@@ -261,10 +261,10 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
 | **Limit Haze to Box** | 끔 | 켬/끔 | 켜면 상자 안에서만 광원의 빛, 가상 조명, 빛줄기가 산란합니다. Halo, Extinction, `Ambient`에는 적용되지 않습니다. |
-| **Left**<br>**Right** | -1<br>1 | -2–2 | 왼쪽과 오른쪽 끝입니다. 화면 중심이 0, 가장 먼 배경에서 화면 폭의 절반이 1입니다. |
-| **Bottom**<br>**Top** | -1<br>1 | -2–2 | 아래쪽과 위쪽 끝입니다. 화면 높이의 절반이 1입니다. |
-| **Front**<br>**Back** | 0<br>1 | -1–2 | 앞쪽과 뒤쪽 끝입니다. 카메라가 0, 가장 먼 배경이 1입니다. |
-| **Feather** | 0.05 | 0–0.5 | 3D 빛줄기에서 상자 경계를 부드럽게 합니다. |
+| **Left**<br>**Right** | -1<br>1 | -2 ~ 2 | 왼쪽과 오른쪽 끝입니다. 화면 중심이 0, 가장 먼 배경에서 화면 폭의 절반이 1입니다. |
+| **Bottom**<br>**Top** | -1<br>1 | -2 ~ 2 | 아래쪽과 위쪽 끝입니다. 화면 높이의 절반이 1입니다. |
+| **Front**<br>**Back** | 0<br>1 | -1 ~ 2 | 앞쪽과 뒤쪽 끝입니다. 카메라가 0, 가장 먼 배경이 1입니다. |
+| **Feather** | 0.05 | 0 ~ 0.5 | 3D 빛줄기에서 상자 경계를 부드럽게 합니다. |
 
 ### Point Cloud Viewer
 
@@ -273,10 +273,10 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
 | **View Mode** | Orbit | 선택 | `Orbit`은 자유롭게 둘러보고, `Shot Camera`는 분석한 카메라의 눈으로 봅니다. |
-| **Tilt**<br>**Yaw**<br>**Roll** | 15<br>25<br>0 | -90–90<br>-180–180<br>-180–180 | `Orbit`에서 보는 각도(도)입니다. |
-| **Pan X**<br>**Pan Y**<br>**Dolly** | 0<br>0<br>0 | -1–1<br>-1–1<br>-2–4 | `Orbit`에서 옆, 위아래, 앞뒤로 움직입니다. |
+| **Tilt**<br>**Yaw**<br>**Roll** | 15<br>25<br>0 | -90 ~ 90<br>-180 ~ 180<br>-180 ~ 180 | `Orbit`에서 보는 각도(도)입니다. |
+| **Pan X**<br>**Pan Y**<br>**Dolly** | 0<br>0<br>0 | -1 ~ 1<br>-1 ~ 1<br>-2 ~ 4 | `Orbit`에서 옆, 위아래, 앞뒤로 움직입니다. |
 | **Cloud Colors** | Scene | 선택 | `Scene`은 원래 색, `Depth`는 가까운 곳이 빨강, 먼 곳이 파랑입니다. `Light Sources Only`는 광원으로 잡힌 점만 보여 줍니다. |
-| **Point Size** | 2 | 1–10 | 점의 크기입니다. |
+| **Point Size** | 2 | 1 ~ 10 | 점의 크기입니다. |
 | **Show Cameras** | 켬 | 켬/끔 | 카메라 경로를 그립니다. 현재 프레임의 카메라는 주황색입니다. |
 
 ### More
