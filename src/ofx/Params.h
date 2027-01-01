@@ -53,7 +53,7 @@ template <class V> void visitParams(V& v, Settings& s) {
 
     v.group("gDepth", "Depth", false);
     v.choice("depthSource", "Depth Source", s.depthSource, {"Live (per frame)", "Stable (analyzed)", "External (2nd input)", "Off"},
-             "Live follows the playhead. Stable uses the analysis and computes missing frames on demand");
+             "Live estimates the depth of each frame as it is shown and steadies it. Stable uses the depth stored by Analyze Scene");
     v.choice("depthModelSize", "Depth Detail", s.depthModelSize, {"Fast", "Standard", "Fine", "Finest (tiled)"}, "Resolution given to the depth network. Finest adds overlapping tiles and takes about ten times longer than Standard. Analyze again after changing it");
     v.real("edgeRefine", "Edge Refinement", s.edgeRefine, 0, 1, "Snaps depth edges to the edges of the full-resolution picture");
     v.real("deflicker", "Deflicker Strength", s.deflicker, 0, 1, "Averages with neighboring frames: analyzed ones on both sides, or without an analysis the one shown before");

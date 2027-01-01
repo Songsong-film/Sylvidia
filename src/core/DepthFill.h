@@ -49,6 +49,9 @@ private:
     DepthMap key_;                                           // depth of open_.front()
     std::vector<float> net_;                                 // of the newest frame
     Flow chain_;                                             // newest frame -> open_.front()
+    DepthMap anchor_;                                        // of an older network frame
+    Flow toAnchor_;                                          // open_.front() -> that one
+    int age_ = 0;                                            // network frames since
 };
 
 } // namespace sy

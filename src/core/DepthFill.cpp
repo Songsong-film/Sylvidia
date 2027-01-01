@@ -31,6 +31,7 @@ Img half(const Img& s, int w, int h) {
 }
 
 constexpr int kPatch = 8, kStride = 4;
+constexpr float kKeep = 0.75f;          // of the depth known from earlier network frames
 constexpr float kNoise = 0.004f;        // difference in log brightness that says nothing
 
 // Mean-free difference between the patch at (x, y) in a and the one moved by (u, v) in b
@@ -200,11 +201,15 @@ bool fitDepth(std::vector<std::array<float, 3>>& p, double soft, double first, f
     if (p.size() <= 50) return false;
     bool found = false;
     for (int it = 0; it < 10; it++) {
-        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
-        for (auto& q : p) { sw += q[2]; sx += q[2] * q[0]; sy += q[2] * q[1]; sxx += (double)q[2] * q[0] * q[0]; sxy += (double)q[2] * q[0] * q[1]; }
+        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+        for (auto& q : p) { syy += (double)q[2] * q[1] * q[1]; sw += q[2]; sx += q[2] * q[0]; sy += q[2] * q[1]; sxx += (double)q[2] * q[0] * q[0]; sxy += (double)q[2] * q[0] * q[1]; }
         const double det = sw * sxx - sx * sx;
         if (!(det > 1e-9 * sw * sxx)) break;
-        const double s = (sw * sxy - sx * sy) / det;
+        double s = (sw * sxy - sx * sy) / det;
+        // Both sides are noisy, and a plain regression comes out a little flat. Frame after frame that
+        // would add up, so once the two agree well the ratio of their spreads is taken.
+        const double steep = std::sqrt(std::max(sw * syy - sy * sy, 0.0) / det);
+        if (s > 0.7 * steep) s = steep;
         if (!(s > 0.2 * first && s < 5 * first)) return false;
         scale = (float)s; offset = (float)((sy - s * sx) / sw);
         found = true;
@@ -239,6 +244,7 @@ void DepthFill::add(std::vector<float> gray, std::vector<float> net) {
     const bool due = !cut && ((int)open_.size() >= kLongest || known(chain) < 0.8);
     if (cut) {
         open_.clear();
+        anchor_ = {};
         open_.push_back(std::move(f));
         key_ = estimate_(net);
         estimated_++;
@@ -257,24 +263,54 @@ void DepthFill::finish() {
 }
 
 void DepthFill::close(const std::vector<float>& net) {
-    const DepthMap next = estimate_(net);
+    DepthMap next = estimate_(net);
     estimated_++;
     const int n = (int)open_.size() - 1, W = next.w, H = next.h;
     // The network's scale and offset differ from one call to the next: b = s a + o on what both show
     float s = 1, o = 0, apart = 0;
     {
-        std::vector<std::array<float, 3>> p;
-        for (int y = 2; y < h_; y += 4) for (int x = 2; x < w_; x += 4) {
-            size_t i = (size_t)y * w_ + x;
-            if (chain_.ok[i] < 0.5f) continue;
-            auto look = [&](const DepthMap& d, float px, float py) { return at(d.v.data(), d.w, d.h, (px + 0.5f) / w_ * d.w - 0.5f, (py + 0.5f) / h_ * d.h - 0.5f); };
-            p.push_back({look(key_, x + chain_.x[i], y + chain_.y[i]), look(next, (float)x, (float)y), 1});
-        }
         float na, nb;
         normaliseDepth(next, na, nb);
         const double soft = na > 0 ? 0.05 / na : 1;
         apart = (float)soft;
-        if (!fitDepth(p, soft, 1, s, o)) { s = 1; o = 0; }
+        auto compare = [&](const DepthMap& then, const Flow& c, float& s, float& o) {
+            std::vector<std::array<float, 3>> p;
+            auto look = [&](const DepthMap& d, float px, float py) { return at(d.v.data(), d.w, d.h, (px + 0.5f) / w_ * d.w - 0.5f, (py + 0.5f) / h_ * d.h - 0.5f); };
+            for (int y = 2; y < h_; y += 4) for (int x = 2; x < w_; x += 4) {
+                const size_t i = (size_t)y * w_ + x;
+                if (c.ok[i] >= 0.5f) p.push_back({look(then, x + c.x[i], y + c.y[i]), look(next, (float)x, (float)y), 1});
+            }
+            if (fitDepth(p, soft, 1, s, o)) return true;
+            s = 1; o = 0;
+            return false;
+        };
+        // The network looks at every picture anew and judges the same thing differently. What was seen
+        // before is kept for the most part, unless the depth really changed. Besides the last network
+        // frame an older one is asked, against slow drift.
+        struct Ref { const DepthMap* map; const Flow* flow; float s, o; };
+        std::vector<Ref> refs;
+        if (compare(key_, chain_, s, o)) refs.push_back({&key_, &chain_, s, o});
+        if (!anchor_.empty()) {
+            toAnchor_ = follow(chain_, toAnchor_);
+            float s2, o2;
+            if (compare(anchor_, toAnchor_, s2, o2)) refs.push_back({&anchor_, &toAnchor_, s2, o2});
+        }
+        if (!refs.empty()) parallelRows(H, [&](int y0, int y1) {
+            for (int y = y0; y < y1; y++) for (int x = 0; x < W; x++) {
+                const float px = (x + 0.5f) / W * w_ - 0.5f, py = (y + 0.5f) / H * h_ - 0.5f;
+                const size_t i = (size_t)std::clamp((int)(py + 0.5f), 0, h_ - 1) * w_ + std::clamp((int)(px + 0.5f), 0, w_ - 1);
+                float& v = next.v[(size_t)y * W + x];
+                float sum = 0, ws = 0, most = 0;
+                for (auto& r : refs) {
+                    const float u = r.s * at(r.map->v.data(), W, H, x + r.flow->x[i] * W / w_, y + r.flow->y[i] * H / h_) + r.o, e = (u - v) / (1.5f * apart), k = r.flow->ok[i] / (1 + e * e * e * e);
+                    sum += k * u; ws += k; most = std::max(most, k);
+                }
+                if (ws > 0) v += kKeep * most * (sum / ws - v);
+            }
+        });
+        size_t known = 0;
+        for (float v : toAnchor_.ok) known += v > 0.4f;
+        if (anchor_.empty() || ++age_ >= 5 || known * 5 < toAnchor_.ok.size() * 3) { anchor_ = key_; toAnchor_ = chain_; age_ = 0; }
     }
     // from every open frame forward to the new network frame
     std::vector<Flow> ahead(n), behind(n);

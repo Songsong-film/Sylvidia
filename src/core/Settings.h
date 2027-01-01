@@ -26,8 +26,8 @@ struct Settings {
     int quality = 1;                // 0 draft, 1 standard, 2 full
     double mix = 1;
 
-    int depthSource = kDepthStable;
-    int depthModelSize = 1;         // 0 fast, 1 standard, 2 fine, 3 fine + tiles
+    int depthSource = kDepthLive;
+    int depthModelSize = 2;         // 0 fast, 1 standard, 2 fine, 3 fine + tiles
     double edgeRefine = 0.6;
     double deflicker = 0.5, deflickerThreshold = 0.08;
     double nearLimit = 0, farLimit = 1, nearFade = 1;

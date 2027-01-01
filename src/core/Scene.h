@@ -87,6 +87,8 @@ private:
     Solution run(double fov, double range, int step, bool still, bool refine,
                  const std::vector<std::array<double, 2>>* guess = nullptr, bool turnOnly = false) const;
     bool onlyTurns(double fov) const;
+    void steadyAlign(Scene& sc, const Solution& s, bool path) const;
+    void steadyWarp(Scene& sc, const Solution& s, bool path) const;
 
     int first_, count_, keyStep_, n_ = 0;
     double aspect_;

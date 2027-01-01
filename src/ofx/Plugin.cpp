@@ -210,6 +210,7 @@ OfxPropertySetHandle clipProps(OfxImageEffectHandle fx, const char* clip) {
 // Times this node has been rendered at
 struct Rendered { double lo = 1e300, hi = -1e300, last = NAN; };
 std::mutex gRenderedLock;
+std::string& renderedOn() { static auto* s = new std::string; return *s; } // device of the last render, for Show Details
 std::map<const void*, Rendered>& rendered() { static auto* m = new std::map<const void*, Rendered>; return *m; }
 
 struct Range {
@@ -416,6 +417,40 @@ ScenePtr inSpace(const ScenePtr& sc, int space) {
     return n;
 }
 
+// Live depth runs from 0 to 1 in every frame. An analysed scene has its own units, in which the lights
+// and the camera path are given: the usual relation between the two, from a few stored frames.
+std::array<float, 2> sceneUnits(const ScenePtr& sc, const std::string& id) {
+    static std::mutex m;
+    static auto* known = new std::list<std::pair<std::string, std::array<float, 2>>>;
+    {
+        std::lock_guard<std::mutex> l(m);
+        for (auto& e : *known) if (e.first == id) return e.second;
+    }
+    std::vector<float> a, b;
+    const int n = (int)sc->frames.size();
+    for (int k = 0; k < 9; k++) {
+        const int f = sc->first + (n - 1) * k / 8;
+        const auto d = SceneCache::loadDepth(id, f);
+        if (!d) continue;
+        float na, nb;
+        normaliseDepth(*d, na, nb);
+        if (!(na > 0)) continue;
+        a.push_back(sc->at(f).a / na);
+        b.push_back(sc->at(f).b - a.back() * nb);
+    }
+    std::array<float, 2> r{1, 0};
+    if (!a.empty()) {
+        std::nth_element(a.begin(), a.begin() + a.size() / 2, a.end());
+        std::nth_element(b.begin(), b.begin() + b.size() / 2, b.end());
+        r = {a[a.size() / 2], b[b.size() / 2]};
+        if (!(r[0] > 0.1f && r[0] < 10)) r = {1, 0};
+    }
+    std::lock_guard<std::mutex> l(m);
+    known->push_front({id, r});
+    if (known->size() > 32) known->pop_back();
+    return r;
+}
+
 ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
     ShotFrame f;
     int frame = (int)std::lround(time);
@@ -438,6 +473,7 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
     auto steady = [fx, frame, luma = lumaWeights(cs), strength = s.deflicker, limit = s.deflickerThreshold](const float* p, int w, int h, const DepthPtr& raw) {
         return steadyDepth(fx, frame, p, w, h, luma, raw, strength, limit);
     };
+    if (sc && !sc->frames.empty()) { const auto u = sceneUnits(sc, id); f.a = u[0]; f.b = u[1]; }
     if (s.depthSource == kDepthLive || id.empty()) {
         f.estimate = [&cs, level, steady](const float* p, int w, int h) { return steady(p, w, h, estimateCached(p, w, h, cs, level)); };
         f.hasAlign = true;
@@ -457,6 +493,7 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
         return f;
     }
     f.hasAlign = true;
+    f.a = 1; f.b = 0;
     DepthPtr centre = alignedCached(sc, frame, d);
     f.depth = centre;                   // a = 1, b = 0
     if (s.deflicker <= 0) return f;
@@ -755,8 +792,8 @@ Report analyze(OfxImageEffectHandle fx, double time) {
         const std::string device = DepthEngine::get().provider(), why = DepthEngine::get().error(), slow = DepthEngine::get().slowReason();
         logLine("depth network on " + device + (why.empty() ? "" : " (" + why + ")"));
         char msg[900];
-        std::snprintf(msg, sizeof msg, "Frames %d-%d (%d frames: %s)\nTime: %.0f s, of which the depth network took %.0f s for %d frames\nDepth ran on: %s%s%.300s\nLens: %.0f degrees, track error %.2f%%\nPoint cloud: %zuk points",
-                      first, last, count, range.how.c_str(), since(began), tDepth, fill->estimated(), device.c_str(), slow.empty() ? "" : ", which is slow: ", slow.c_str(), sc.fov, sc.error, sc.cloud.size() / 1000);
+        std::snprintf(msg, sizeof msg, "Frames %d-%d (%d frames: %s)\nTime: %.0f s (reading frames %.0f s, depth network %.0f s for %d frames, motion %.0f s, camera path %.0f s)\nDepth network runs on: %s%s%.300s\nLens: %.0f degrees, track error %.2f%%\nPoint cloud: %zuk points",
+                      first, last, count, range.how.c_str(), since(began), tHost + tPrepare, tDepth, fill->estimated(), std::max(0.0, tWork - tDepth), since(began) - tFrames, device.c_str(), slow.empty() ? "" : ", which is slow: ", slow.c_str(), sc.fov, sc.error, sc.cloud.size() / 1000);
         Report rep{"", slow.empty() ? device : device + " (slow)", msg};
         std::snprintf(msg, sizeof msg, "Done in %.0f s", since(began));
         rep.state = msg;
@@ -804,9 +841,17 @@ OfxStatus instanceChanged(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
     if (name == "showDetails") {
         refreshUi(fx, time);            // playing the clip may have told more about the cut
         std::string d = readString(fx, "details"), log = "Log file: " + logPath();
-        if (readString(fx, "state") == "Cut changed: analyze") d = "The timeline now uses frames that were not analyzed: " + readString(fx, "planned") + ". Press Analyze Scene again.\n\n" + d;
+        if (readString(fx, "state") == "Cut changed: analyze") d = "The timeline now uses frames that were not analyzed: " + readString(fx, "planned") + ". Press Analyze Scene again.\n" + d;
         log = "Will analyze: " + framesToAnalyze(fx, time).text() + "\n" + log;
-        if (gMsg) gMsg->message(fx, kOfxMessageMessage, "", "%s", ((d.empty() ? std::string("This clip has not been analyzed.") : d) + "\n\n" + log).c_str());
+        std::string on;
+        { std::lock_guard<std::mutex> l(gRenderedLock); on = renderedOn(); }
+        if (d.empty()) d = "This clip has not been analyzed.";
+        else if (readInt(fx, "depthSource", time, 0) == kDepthLive) d += "\nDepth Source is Live: only the camera path and the lights of the analysis are used. Choose Stable for its depth";
+        if (!on.empty()) d += "\nThe effect renders on: " + on;
+        // Resolve shows everything in one paragraph, so the lines need a mark of their own
+        std::string text;
+        for (char c : d + "\n" + log) text += c == '\n' ? std::string("\n\xE2\x80\xA2 ") : std::string(1, c);
+        if (gMsg) gMsg->message(fx, kOfxMessageMessage, "", "%s", text.c_str());
         return kOfxStatOK;
     }
     if (name == "unload") { DepthEngine::get().unload(); return kOfxStatOK; }
@@ -861,9 +906,7 @@ OfxStatus renderAction(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
         logLine(std::string("cannot use the GPU: ") + e.what());
         return kOfxStatGPURenderFailed;
     }
-    static std::mutex m;
-    static std::string last;
-    auto note = [&](const std::string& n) { std::lock_guard<std::mutex> l(m); if (n != last) { last = n; logLine("rendering with " + n); } };
+    auto note = [&](const std::string& n) { std::lock_guard<std::mutex> l(gRenderedLock); if (n != renderedOn()) { renderedOn() = n; logLine("rendering with " + n); } };
     if (gpu) {
         try {
             render(*gpu, s, shot, src.img, useExt ? &ext.img : nullptr, dst.img, win[0], win[1], win[2], win[3], par);
