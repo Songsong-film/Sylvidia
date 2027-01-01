@@ -40,11 +40,11 @@ struct Settings {
     double stabilize = 0;
 
     int motivation = 0;             // 0 highlights, 1 ambient
-    double threshold = 1.5;         // stops above mid grey
+    double threshold = 0.5;         // stops above mid grey
     double softness = 1.5;          // stops
     double sourceNearLimit = 0;
     double density = 1, extinction = 0.35, holdExposure = 1, depthResponse = 0.6;
-    double airLum = 1, airFalloff = 0.35;
+    double airLum = 2, airFalloff = 0.35;
     double haloLum = 0.25, haloFalloff = 0.35;
     double saturation = 1;
     int phase = 0;

@@ -187,14 +187,14 @@ Status에는 다음 문구가 나올 수 있습니다.
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
 | **Motivation** | Highlights | 선택 | `Highlights`는 화면에 보이는 밝은 광원의 빛을 퍼뜨립니다. `Ambient`는 광원이 없는 장면에서 화면 전체의 빛을 퍼뜨립니다. |
-| **Light Source Threshold** | 1.5 | -4 ~ 6 | 이보다 밝아야 광원으로 봅니다. 중간 회색을 0으로 하는 스톱 단위입니다. |
+| **Light Source Threshold** | 0.5 | -4 ~ 6 | 이보다 밝아야 광원으로 봅니다. 중간 회색을 0으로 하는 스톱 단위입니다. |
 | **Threshold Softness** | 1.5 | 0 ~ 4 | 광원으로 넘어가는 구간의 폭(스톱)입니다. |
 | **Source Near Limit** | 0 | 0 ~ 1 | 이 깊이보다 가까운 밝은 물체는 광원에서 뺍니다. 앞쪽의 흰 옷이나 자막을 제외할 때 씁니다. |
 | **Density** | 1 | 0 ~ 4 | 공기 중 헤이즈의 양입니다. 공기 산란, 빛줄기, 가상 조명이 함께 변합니다. 0으로 해도 Halo는 남습니다. |
 | **Extinction** | 0.35 | 0 ~ 2 | 헤이즈가 뒤쪽 영상을 가려 어둡게 하는 정도입니다. Hold Exposure가 1이면 더해진 빛만큼만 적용되고, 이 값이 상한이 됩니다. |
 | **Hold Exposure** | 1 | 0 ~ 1 | 1이면 헤이즈와 Halo를 더해도 화면의 평균 밝기를 원본과 같게 유지합니다. 0이면 밝기를 맞추지 않습니다. 직접 더한 조명(Virtual Light, Volumetric Light)과 Dust는 그대로 화면을 밝게 합니다. |
 | **Depth Response** | 0.6 | 0.1 ~ 3 | 거리에 따라 헤이즈가 쌓이는 모양입니다. 1보다 작으면 카메라 가까이부터, 크면 배경 쪽에 쌓입니다. 3D `Highlights`에서는 Extinction에만 영향을 줍니다. |
-| **Airlight Luminance** | 1 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
+| **Airlight Luminance** | 2 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
 | **Airlight Falloff** | 0.35 | 0 ~ 1 | 낮으면 빛이 공간 전체로 퍼지고, 높으면 광원 가까이에 머뭅니다. |
 | **Halo Luminance**<br>**Halo Falloff** | 0.25<br>0.35 | 0 ~ 2<br>0 ~ 1 | 밝은 부분에 바로 붙는 좁은 번짐의 밝기와 크기입니다. Falloff가 높을수록 작아집니다. |
 | **Particle Type (3D)** | Uniform | 선택 | 공기 입자의 종류입니다. `Uniform`은 모든 방향으로 고르게, `Fine Mist`는 앞뒤로 조금 더, `Haze / Smoke`는 광원을 마주 볼 때 가장 강하게 빛납니다. 3D의 공기 산란, 빛줄기, Virtual Light에 모두 적용됩니다. **`Haze / Smoke`는 광원 쪽을 볼 때 훨씬 밝아지므로 Airlight Luminance를 0.2 정도로 낮추고, 빛줄기와 Virtual Light를 쓰고 있으면 각각의 Luminance도 함께 낮추세요.** |
