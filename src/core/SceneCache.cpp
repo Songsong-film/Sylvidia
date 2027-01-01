@@ -59,7 +59,8 @@ template <class F> bool writeAtomic(const fs::path& p, F body) {
     if (ec) { std::error_code e2; fs::remove(tmp, e2); return false; }
     return true;
 }
-constexpr uint32_t kDepthMagic = 0x31445953, kSceneMagic = 0x33535953;
+// Raise the last digit when stored values change meaning. Older files are then ignored.
+constexpr uint32_t kDepthMagic = 0x32445953, kSceneMagic = 0x34535953;
 } // namespace
 
 std::string SceneCache::root() {

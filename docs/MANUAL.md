@@ -1,4 +1,4 @@
-# Sylvidia 0.1.1 Beta 사용 설명서
+# Sylvidia 0.1.2 Beta 사용 설명서
 
 DaVinci Resolve에서 장면 안에 헤이즈, 빛줄기, 가상 조명, 먼지를 놓는 OpenFX 플러그인입니다.
 
@@ -45,15 +45,15 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 플러그인은 Windows의 `C:\Program Files\Common Files\OFX\Plugins`, macOS의 `/Library/OFX/Plugins`, Linux의 `/usr/OFX/Plugins`에 설치됩니다.
 
-버전은 파라미터 맨 아래 **More (version 0.1.1 Beta)** 그룹의 이름에서 확인합니다.
+버전은 파라미터 맨 아래 **More (version 0.1.2 Beta)** 그룹의 이름에서 확인합니다.
 
 ## 2. 처음 써 보기
 
 1. Color 페이지에서 노드를 하나 추가하고 Effects 목록에서 **Sylvidia**를 끌어다 놓습니다.
-2. **Color Space**를 그 노드에 들어오는 영상의 색공간으로 맞춥니다. 이 설정이 틀리면 광원 선택과 밝기가 모두 어긋납니다.
+2. 그 노드에 **Rec.709 (Gamma 2.4)** 영상이 들어오는지 확인합니다. 로그 영상이라면 Rec.709로 변환한 노드 뒤에 둡니다.
 3. **Analyze Scene**을 누르고 끝날 때까지 기다립니다. 진행 창에서 취소할 수 있습니다.
 4. **Display**를 `Light Sources`로 바꿉니다. 창문이나 전등만 남을 때까지 **Light Source Threshold**를 조절합니다. 밝은 광원이 없는 장면이면 **Motivation**을 `Ambient`로 둡니다.
-5. **Display**를 `Final`로 되돌리고 **Density**와 **Airlight Luminance**로 헤이즈의 양을 잡습니다.
+5. **Display**를 `Final`로 되돌리고 **Density**와 **Airlight Luminance**로 헤이즈의 양을 잡습니다. 처음에는 영상의 밝기를 바꾸지 않으므로, 광원이 적은 장면에서는 변화가 작습니다.
 6. 필요하면 Volumetric Light, Virtual Light, Air Texture, Dust를 더합니다.
 
 분석하기 전에도 결과를 미리 볼 수 있습니다. 이때는 현재 프레임만으로 깊이와 광원을 계산하고 카메라는 고정된 것으로 보므로, 재생하면 깜박이거나 빛이 화면을 따라다닐 수 있습니다.
@@ -68,7 +68,7 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 다시 분석해야 하는 경우는 다음과 같습니다.
 
-- **Color Space**, **Depth Detail**, **Camera Motion**, **Frames**, **Lens FOV**, **Far/Near Ratio**를 바꿨을 때
+- **Depth Detail**, **Camera Motion**, **Frames**, **Lens FOV**, **Far/Near Ratio**를 바꿨을 때
 - 앞 노드에서 영상을 크게 바꿨거나 클립을 교체했을 때
 - 분석한 범위 밖의 프레임을 쓸 때
 
@@ -122,14 +122,13 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Color Space** | DaVinci WG / Intermediate | 선택 | 노드에 들어오는 영상의 색공간입니다. 산란은 이 설정으로 영상을 scene linear로 바꿔 계산하고 같은 색공간으로 되돌립니다. 바꾼 뒤에는 다시 분석합니다. |
 | **Scatter Space** | World Space (3D) | 선택 | `World Space (3D)`는 빛과 공기를 장면에 고정합니다. `Screen Space (2D)`는 화면 기준이며 분석 없이도 쓸 수 있습니다. |
 | **Display** | Final | 선택 | 노드가 내보내는 화면입니다. [화면 종류](#4-화면-종류)를 보세요. |
 | **Inset View** | Off | 선택 | 오른쪽 아래에 작은 화면을 하나 더 띄웁니다. **출력에도 그대로 찍히니 최종 렌더 전에 끕니다.** |
 | **Quality** | Standard (1/2) | 선택 | 산란을 계산하는 해상도입니다. 경계는 항상 원본 해상도의 깊이를 따릅니다. |
 | **Mix** | 1 | 0 ~ 1 | 원본과 섞는 비율입니다. 0이면 원본 그대로입니다. |
 
-지원하는 색공간은 DaVinci WG/Intermediate, ACEScct, ACEScc, ACEScg, Rec.709(Gamma 2.4, 2.2, Linear), sRGB, Rec.2020 Gamma 2.4, ARRI LogC3(EI 800)과 LogC4, Sony S-Log3, Panasonic V-Log, RED Log3G10, Blackmagic Film Gen 5입니다.
+색공간은 **Rec.709 (Gamma 2.4)** 로 고정되어 있습니다. 산란은 영상을 scene linear로 바꿔 계산하고 다시 Rec.709로 되돌립니다.
 
 ### Scene Analysis
 
@@ -176,7 +175,8 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 | **Threshold Softness** | 1.5 | 0 ~ 4 | 광원으로 넘어가는 구간의 폭(스톱)입니다. |
 | **Source Near Limit** | 0 | 0 ~ 1 | 이 깊이보다 가까운 밝은 물체는 광원에서 뺍니다. 앞쪽의 흰 옷이나 자막을 제외할 때 씁니다. |
 | **Density** | 1 | 0 ~ 4 | 공기 중 헤이즈의 양입니다. 공기 산란, 빛줄기, 가상 조명이 함께 변합니다. 0으로 해도 Halo는 남습니다. |
-| **Extinction** | 0.35 | 0 ~ 2 | 헤이즈가 뒤쪽 영상을 가려 어둡게 하는 정도입니다. |
+| **Extinction** | 0.35 | 0 ~ 2 | 헤이즈가 뒤쪽 영상을 가려 어둡게 하는 정도입니다. Hold Exposure가 1이면 더해진 빛만큼만 적용되고, 이 값이 상한이 됩니다. |
+| **Hold Exposure** | 1 | 0 ~ 1 | 1이면 헤이즈와 Halo를 더해도 화면의 평균 밝기를 원본과 같게 유지합니다. 0이면 밝기를 맞추지 않습니다. 직접 더한 조명(Virtual Light, Volumetric Light)과 Dust는 그대로 화면을 밝게 합니다. |
 | **Depth Response** | 0.6 | 0.1 ~ 3 | 거리에 따라 헤이즈가 쌓이는 모양입니다. 1보다 작으면 카메라 가까이부터, 크면 배경 쪽에 쌓입니다. 3D `Highlights`에서는 Extinction에만 영향을 줍니다. |
 | **Airlight Luminance** | 1 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
 | **Airlight Falloff** | 0.35 | 0 ~ 1 | 낮으면 빛이 공간 전체로 퍼지고, 높으면 광원 가까이에 머뭅니다. |
@@ -346,8 +346,9 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | 증상 | 확인할 것 |
 |---|---|
 | Effects 목록에 Sylvidia가 없음 | Resolve를 다시 시작합니다. 그래도 없으면 [설치 폴더](#1-설치)에 `Sylvidia.ofx.bundle`이 있는지 보고, 없으면 다시 설치합니다. |
-| 효과가 전혀 보이지 않음 | `Light Sources` 화면이 검으면 Threshold를 낮추거나 `Ambient`로 바꿉니다. Mix와 Density가 0이 아닌지 봅니다. |
-| 화면 전체가 하얗게 뜸 | Color Space가 맞는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
+| 효과가 전혀 보이지 않음 | `Light Sources` 화면이 검으면 Threshold를 낮추거나 `Ambient`로 바꿉니다. Mix와 Density가 0이 아닌지 봅니다. 광원이 작거나 어두우면 Airlight Luminance나 Density를 올립니다. |
+| 헤이즈를 올리면 앞쪽 물체가 어두워짐 | Hold Exposure가 평균 밝기를 맞추는 중입니다. 헤이즈만큼 화면이 밝아지게 하려면 Hold Exposure를 낮춥니다. |
+| 화면 전체가 하얗게 뜸 | 노드에 Rec.709 영상이 들어오는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
 | `Haze / Smoke`로 바꾸자 너무 밝음 | Airlight Luminance를 0.2 정도로 낮춥니다. 빛줄기나 가상 조명이 밝으면 Volumetric Light와 Virtual Light의 Luminance도 각각 낮춥니다. |
 | 헤이즈가 깜박임 | Analyze Scene을 했는지, Depth Source가 `Stable`인지, 분석 범위 안인지 봅니다. 그래도 남으면 Deflicker Strength를 올립니다. |
 | 물체 가장자리에 띠가 보임 | Edge Refinement, Contract / Expand를 조절하거나 Depth Detail을 올려 다시 분석합니다. |

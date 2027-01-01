@@ -192,6 +192,8 @@ void refreshUi(OfxImageEffectHandle fx, double time) {
     tint("virtualKelvin", "virtualTint", "virtualRGB", s.virtualTint);
     bool custom = readInt(fx, "rangeMode", time, 0) == 1;
     enable(fx, {"rangeStart", "rangeEnd"}, custom);
+    std::string id = readString(fx, "sceneId");
+    if (!id.empty() && !SceneCache::loadScene(id)) writeString(fx, "status", "The stored analysis is missing or from an older version. Analyze again");
 }
 
 // ---------------------------------------------------------------- images
@@ -233,8 +235,8 @@ OfxPropertySetHandle clipProps(OfxImageEffectHandle fx, const char* clip) {
 using DepthPtr = std::shared_ptr<const DepthMap>;
 
 // Depth of recently seen pictures, so that moving a slider does not run the network again.
-DepthPtr estimateCached(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
-    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)(&cs - kColorSpaces) * 104729 ^ (uint64_t)w << 40 ^ (uint64_t)h << 20;
+DepthPtr estimateCached(const float* rgba, int w, int h, int level) {
+    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)w << 40 ^ (uint64_t)h << 20;
     for (size_t i = 0; i < (size_t)w * h * 4; i += 3) { uint32_t v; std::memcpy(&v, rgba + i, 4); key = (key ^ (v >> 6)) * 1099511628211ull; }
     static std::mutex m, working;
     static auto* seen = new std::list<std::pair<uint64_t, DepthPtr>>;
@@ -246,7 +248,7 @@ DepthPtr estimateCached(const float* rgba, int w, int h, const ColorSpace& cs, i
     if (auto d = find()) return d;
     std::lock_guard<std::mutex> one(working); // another render may be estimating this very picture
     if (auto d = find()) return d;
-    auto d = std::make_shared<DepthMap>(DepthEngine::get().estimate(rgba, w, h, cs, level));
+    auto d = std::make_shared<DepthMap>(DepthEngine::get().estimate(rgba, w, h, level));
     std::lock_guard<std::mutex> l(m);
     seen->push_front({key, d});
     if (seen->size() > 12) seen->pop_back();
@@ -289,16 +291,15 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
     }
     if (s.depthSource == kDepthOff || s.depthSource == kDepthExternal) return f;
 
-    const ColorSpace& cs = kColorSpaces[std::clamp(s.colorSpace, 0, kColorSpaceCount - 1)];
     int level = s.depthModelSize;
     if (s.depthSource == kDepthLive || id.empty()) {
-        f.estimate = [&cs, level](const float* p, int w, int h) { return estimateCached(p, w, h, cs, level); };
+        f.estimate = [level](const float* p, int w, int h) { return estimateCached(p, w, h, level); };
         return f;
     }
     DepthPtr d = SceneCache::loadDepth(id, frame);
     if (!d) {
-        f.estimate = [&cs, level, id, frame](const float* p, int w, int h) {
-            auto r = estimateCached(p, w, h, cs, level);
+        f.estimate = [level, id, frame](const float* p, int w, int h) {
+            auto r = estimateCached(p, w, h, level);
             SceneCache::saveDepth(id, frame, *r);
             return r;
         };
@@ -391,7 +392,6 @@ void showError(OfxImageEffectHandle fx, const std::string& s) {
 
 std::string analyze(OfxImageEffectHandle fx, double time) {
     Settings s = readSettings(fx, time);
-    const ColorSpace& cs = kColorSpaces[std::clamp(s.colorSpace, 0, kColorSpaceCount - 1)];
     auto cp = clipProps(fx, kOfxImageEffectSimpleSourceClipName);
     if (!cp) throw std::runtime_error("no source clip");
     double par = getDbl(cp, kOfxImagePropPixelAspectRatio, 1);
@@ -432,7 +432,6 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
             aspect = (double)W / H * par;
             auto cpu = makeCpuBackend();
             SyParams p{};
-            p.curve = cs.curve;
             cpu->setParams(p);
             auto lin = cpu->alloc((size_t)W * H * 4);
             SyPass q{};
@@ -451,7 +450,7 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
 
             const int tw = 512, th = std::clamp((int)std::lround(512 / aspect), 96, 768);
             auto g = fit(tw, th);
-            auto l = lumaWeights(cs);
+            const float* l = kLuma;
             std::vector<float> gray((size_t)tw * th), color;
             const float* gp = (const float*)g->native;
             for (size_t i = 0; i < gray.size(); i++)
@@ -478,7 +477,7 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
             }
             if (working.valid()) working.get();
             working = std::async(std::launch::async, [&, f, nw, nh, net, tw, th, gw, gh, gray = std::move(gray), color = std::move(color)] {
-                DepthMap d = DepthEngine::get().estimate((const float*)net->native, nw, nh, cs, s.depthModelSize);
+                DepthMap d = DepthEngine::get().estimate((const float*)net->native, nw, nh, s.depthModelSize);
                 if (!SceneCache::saveDepth(id, f, d)) throw std::runtime_error("cannot write to " + SceneCache::root());
                 builder->addFrame(gray, tw, th, d, color, gw, gh);
             });

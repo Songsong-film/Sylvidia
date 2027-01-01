@@ -7,21 +7,6 @@
 #define SY_MAX_EMITTERS 64
 #define SY_MAX_LINES 8
 
-// Transfer curves (index = "Color Space" menu order, see core/Color.cpp)
-#define SY_CURVE_LINEAR 0
-#define SY_CURVE_DI 1
-#define SY_CURVE_ACESCCT 2
-#define SY_CURVE_ACESCC 3
-#define SY_CURVE_G24 4
-#define SY_CURVE_SRGB 5
-#define SY_CURVE_LOGC3 6
-#define SY_CURVE_LOGC4 7
-#define SY_CURVE_SLOG3 8
-#define SY_CURVE_VLOG 9
-#define SY_CURVE_LOG3G10 10
-#define SY_CURVE_BMDFILM5 11
-#define SY_CURVE_G22 12
-
 // What the composite kernel writes
 #define SY_VIEW_FINAL 0
 #define SY_VIEW_DEPTH 1
@@ -55,8 +40,6 @@ typedef struct SyParams {
     // image
     int width, height;          // full resolution
     float aspect;               // width/height including pixel aspect
-    int curve;
-    float lumaR, lumaG, lumaB;
     // camera
     float tanX, tanY;
     float zNear;                // depth of the nearest plane, far is 1

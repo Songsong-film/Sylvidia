@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 
-#include "../core/Color.h"
 #include "../core/Settings.h"
 
 namespace sy {
@@ -18,9 +17,6 @@ template <class V> void tintParams(V& v, const char* prefix, const char* what, T
 }
 
 template <class V> void visitParams(V& v, Settings& s) {
-    std::vector<const char*> spaces;
-    for (int i = 0; i < kColorSpaceCount; i++) spaces.push_back(kColorSpaces[i].label);
-    v.choice("colorSpace", "Color Space", s.colorSpace, spaces, "Working color space of the node. Scattering is computed in scene linear light. Analyze again after changing it");
     v.choice("space", "Scatter Space", s.space, {"Screen Space (2D)", "World Space (3D)"}, "2D is fast and needs no analysis. 3D anchors light and air to the scene");
     v.choice("view", "Display", s.view, {"Final", "Depth", "Normals", "Light Sources", "Scattered Light Only", "Point Cloud"}, "What the node outputs");
     int inset = s.insetView + 1;
@@ -67,6 +63,7 @@ template <class V> void visitParams(V& v, Settings& s) {
     v.real("sourceNearLimit", "Source Near Limit", s.sourceNearLimit, 0, 1, "Ignores bright objects closer than this depth");
     v.real("density", "Density", s.density, 0, 4, "Amount of haze in the air", 0, 20);
     v.real("extinction", "Extinction", s.extinction, 0, 2, "How much the haze hides what is behind it", 0, 10);
+    v.real("holdExposure", "Hold Exposure", s.holdExposure, 0, 1, "1 keeps the average brightness of the picture: haze and halo only take away as much light as they add. 0 uses Extinction as it is. Virtual light, volumetric light and dust still brighten the picture");
     v.real("depthResponse", "Depth Response", s.depthResponse, 0.1, 3, "Below 1 haze builds up close to the camera, above 1 it stays in the background", 0.05, 8);
     v.real("airLum", "Airlight Luminance", s.airLum, 0, 4, "Brightness of the veil around light sources", 0, 50);
     v.real("airFalloff", "Airlight Falloff", s.airFalloff, 0, 1, "Low spreads through the room, high stays near the source");

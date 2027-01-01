@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Sylvidia VERSION 0.1.1 LANGUAGES CXX)
+project(Sylvidia VERSION 0.1.2 LANGUAGES CXX)
 set(SY_VERSION_LABEL "${PROJECT_VERSION} Beta")   # what people see; hosts compare the numbers
 if(APPLE)
   enable_language(OBJCXX)

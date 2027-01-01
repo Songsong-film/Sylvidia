@@ -17,7 +17,6 @@ struct Tint {
 
 // Everything the artist can set, as plain values at one frame.
 struct Settings {
-    int colorSpace = 0;
     int space = kWorldSpace;
     int view = kViewFinal;
     int insetView = -1;             // ViewMode or -1
@@ -41,7 +40,7 @@ struct Settings {
     double threshold = 1.5;         // stops above mid grey
     double softness = 1.5;          // stops
     double sourceNearLimit = 0;
-    double density = 1, extinction = 0.35, depthResponse = 0.6;
+    double density = 1, extinction = 0.35, holdExposure = 1, depthResponse = 0.6;
     double airLum = 1, airFalloff = 0.35;
     double haloLum = 0.25, haloFalloff = 0.35;
     double saturation = 1;

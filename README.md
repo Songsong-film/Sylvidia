@@ -1,10 +1,10 @@
-# Sylvidia 0.1.1 Beta
+# Sylvidia 0.1.2 Beta
 
 DaVinci Resolve용 3D Light Scattering OpenFX 플러그인입니다. 장면의 깊이와 카메라 움직임을 분석해서, 빛의 산란(헤이즈), 빛줄기, 가상 조명, 먼지를 화면이 아니라 장면 공간에 놓습니다.
 
 - **Windows**, **macOS** (Apple Silicon, Intel), **Linux** 지원
 - GPU 렌더링: NVIDIA는 **CUDA**, Mac은 **Metal**, 그 외에는 **OpenCL**. GPU 처리가 실패하면 그 프레임은 CPU로 렌더합니다. GPU에 아예 연결할 수 없으면 Resolve에 GPU 렌더 실패를 알립니다.
-- 산란 계산은 모두 scene linear에서 이루어지며 DaVinci Intermediate, ACES, 주요 카메라 로그를 지원합니다.
+- Rec.709 (Gamma 2.4) 영상을 받아 scene linear에서 산란을 계산합니다. 헤이즈를 더해도 화면의 평균 밝기를 유지합니다.
 
 > 베타 버전입니다. 검증된 범위는 [아래](#검증-상태)를 확인하세요.
 
@@ -29,7 +29,7 @@ DaVinci Resolve용 3D Light Scattering OpenFX 플러그인입니다. 장면의 �
 
 ## 사용 순서
 
-1. Color 페이지에서 노드에 **Sylvidia**를 넣고 **Color Space**를 노드의 작업 색공간으로 맞춥니다.
+1. Color 페이지에서 **Rec.709** 영상이 들어오는 노드에 **Sylvidia**를 넣습니다. 로그 영상은 Rec.709로 변환한 뒤에 둡니다.
 2. **Analyze Scene**을 누릅니다. 클립 전체의 깊이, 카메라 경로, 포인트 클라우드를 계산해서 디스크에 저장합니다.
    누르기 전에도 현재 프레임 기준으로 미리 볼 수 있습니다.
 3. **Display**를 `Light Sources`로 바꾸고 **Light Source Threshold**로 빛나는 부분만 남깁니다. 광원이 없는 장면은 **Motivation**을 `Ambient`로 둡니다.

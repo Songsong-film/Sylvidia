@@ -12,7 +12,7 @@
 namespace sy {
 
 enum class Kernel { ingest, extdepth, resample, guide, refine, morph, gauss, depth, depthdown, extract, down, up,
-                    air, pack, emitters, shafts2d, shafts3d, denoise, dust, blit, composite, count };
+                    air, pack, emitters, shafts2d, shafts3d, denoise, dust, meter, hold, blit, composite, count };
 extern const char* const kKernelNames[(int)Kernel::count];   // without the k_ prefix
 
 extern const unsigned char kKernelSource[], kKernelPtx[];
