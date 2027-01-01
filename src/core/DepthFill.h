@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -7,6 +8,12 @@
 #include "Scene.h"
 
 namespace sy {
+
+float sampleBilinear(const float* picture, int w, int h, float x, float y);
+
+// Scale and offset that take p[0] to p[1], weighted by p[2] and robust against what moved. soft is the
+// error, in the units of p[1], from which a point counts less; first is about the scale to expect.
+bool fitDepth(std::vector<std::array<float, 3>>& p, double soft, double first, float& scale, float& offset);
 
 // Runs the depth network on a few frames of a clip and fills the ones between. Dense motion is
 // measured from each frame to the next and followed back to the two network frames around; their
@@ -23,12 +30,16 @@ public:
     void finish();
     int estimated() const { return estimated_; }
 
+    struct Flow { std::vector<float> x, y, ok; };            // offsets in pixels and confidence 0..1, w_ x h_
+    // For each pixel of a, where it is in b
+    static Flow between(const std::vector<float>& a, const std::vector<float>& b, int w, int h);
+
 private:
-    struct Flow { std::vector<float> x, y, ok; };            // uv offsets and confidence 0..1, w_ x h_
     struct Frame { int index; std::vector<std::vector<float>> pyr; Flow back, fwd; };  // to the previous / from the previous frame
     Flow measure(const Frame& a, const Frame& b) const;      // for each pixel of a, where it is in b
     void confirm(Flow& f, const Flow& g) const;
     Flow follow(const Flow& first, const Flow& rest) const;
+    std::vector<std::vector<float>> pyramid(std::vector<float> gray) const;
     void close(const std::vector<float>& net);               // the newest frame becomes a network frame
 
     int w_, h_, n_ = 0, estimated_ = 0;

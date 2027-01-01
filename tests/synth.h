@@ -33,7 +33,9 @@ inline const std::vector<Box>& boxes() {
     return b;
 }
 // Returns camera-space depth and linear Rec.709 colour. World units are metres.
-inline double shade(V o, V d, float* rgb) {
+// actor: where somebody stands, x in metres, or nobody
+constexpr double kNobody = 1e9;
+inline double shade(V o, V d, float* rgb, double actor = kNobody) {
     double t = 1e9; int hit = -1, axis = 0;
     auto plane = [&](double num, double den, int id, int ax) { double q = num / den; if (den != 0 && q > 1e-3 && q < t) { t = q; hit = id; axis = ax; } };
     if (d.y < 0) plane(-1 - o.y, d.y, 100, 1);
@@ -42,9 +44,12 @@ inline double shade(V o, V d, float* rgb) {
     if (d.x > 0) plane(5 - o.x, d.x, 103, 0);
     if (d.x < 0) plane(-5 - o.x, d.x, 104, 0);
     auto& bs = boxes();
-    for (int i = 0; i < (int)bs.size(); i++) {
+    Box person{{actor - 0.42, -1, 1.5}, {actor + 0.42, 0.55, 1.8}, 0.4, 0.28, 0.22};
+    const int count = (int)bs.size() + (actor != kNobody);
+    for (int i = 0; i < count; i++) {
+        const Box& q = i < (int)bs.size() ? bs[i] : person;
         double t0 = 1e-3, t1 = 1e9; int ax = 0;
-        const double O[3] = {o.x, o.y, o.z}, D[3] = {d.x, d.y, d.z}, L[3] = {bs[i].lo.x, bs[i].lo.y, bs[i].lo.z}, H[3] = {bs[i].hi.x, bs[i].hi.y, bs[i].hi.z};
+        const double O[3] = {o.x, o.y, o.z}, D[3] = {d.x, d.y, d.z}, L[3] = {q.lo.x, q.lo.y, q.lo.z}, H[3] = {q.hi.x, q.hi.y, q.hi.z};
         for (int k = 0; k < 3; k++) {
             double iv = 1 / (std::fabs(D[k]) < 1e-12 ? 1e-12 : D[k]), a = (L[k] - O[k]) * iv, b = (H[k] - O[k]) * iv;
             if (a > b) std::swap(a, b);
@@ -54,10 +59,11 @@ inline double shade(V o, V d, float* rgb) {
         if (t0 < t1 && t0 < t && t0 > 2e-3) { t = t0; hit = i; axis = ax; }
     }
     V p = o + d * t;
+    if (hit == (int)bs.size()) p.x -= actor; // the look moves along
     double u = axis == 0 ? p.z : p.x, v = axis == 1 ? p.z : p.y;
     double n = 0.5 * noise(u * 3, v * 3, hit) + 0.3 * noise(u * 9, v * 9, hit + 7) + 0.2 * noise(u * 25, v * 25, hit + 9);
     double c[3] = {0.2, 0.19, 0.18};
-    if (hit < 100) { c[0] = bs[hit].r; c[1] = bs[hit].g; c[2] = bs[hit].b; }
+    if (hit < 100) { const Box& q = hit < (int)bs.size() ? bs[hit] : person; c[0] = q.r; c[1] = q.g; c[2] = q.b; }
     double e = 0.15 + 1.1 * n * n;
     e *= axis == 0 ? 0.7 : axis == 1 ? 0.9 : 0.55;
     for (int k = 0; k < 3; k++) rgb[k] = (float)(c[k] * e * 0.6);
@@ -67,7 +73,7 @@ inline double shade(V o, V d, float* rgb) {
     }
     return t;
 }
-struct Cam { sy::Pose pose; double fov = 50; };
+struct Cam { sy::Pose pose; double fov = 50, actor = kNobody; };
 inline Cam camera(double f, bool move = true) {
     Cam c;
     if (!move) return c;
@@ -88,7 +94,7 @@ inline void render(const Cam& c, int w, int h, std::vector<float>& rgba, std::ve
         double a = (2 * (x + 0.5) / w - 1) * tx, b = (2 * (y + 0.5) / h - 1) * ty;
         V d{R[0] * a + R[1] * b + R[2], R[3] * a + R[4] * b + R[5], R[6] * a + R[7] * b + R[8]};
         size_t i = (size_t)y * w + x;
-        z[i] = (float)shade({c.pose.t[0], c.pose.t[1], c.pose.t[2]}, d, &rgba[i * 4]);
+        z[i] = (float)shade({c.pose.t[0], c.pose.t[1], c.pose.t[2]}, d, &rgba[i * 4], c.actor);
         rgba[i * 4 + 3] = 1;
     }
 }

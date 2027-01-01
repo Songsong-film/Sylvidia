@@ -6,8 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <list>
 #include <map>
 #include <mutex>
@@ -17,12 +20,14 @@
 
 #include "../core/DepthEngine.h"
 #include "../core/DepthFill.h"
+#include "../core/LiveDepth.h"
 #include "../core/Pipeline.h"
 #include "Params.h"
 #include "ofxGPURender.h"
 #include "ofxImageEffect.h"
 #include "ofxMessage.h"
 #include "ofxProgress.h"
+#include "ofxTimeLine.h"
 
 #if defined(_WIN32)
   #define SY_EXPORT extern "C" __declspec(dllexport)
@@ -39,15 +44,30 @@ const OfxImageEffectSuiteV1* gFx = nullptr;
 const OfxParameterSuiteV1* gParam = nullptr;
 const OfxMessageSuiteV1* gMsg = nullptr;
 const OfxProgressSuiteV1* gProgress = nullptr;
+const OfxTimeLineSuiteV1* gTimeLine = nullptr;
 
 const char* kDepthClip = "Depth";
 
+// Everything goes to a file in the cache folder, or to the one named by SYLVIDIA_LOG
+std::string logPath() {
+    if (const char* p = std::getenv("SYLVIDIA_LOG")) return p;
+    return (std::filesystem::u8path(SceneCache::root()) / "sylvidia.log").u8string();
+}
 void logLine(const std::string& s) {
-    static const char* path = std::getenv("SYLVIDIA_LOG");
     static std::mutex m;
     std::lock_guard<std::mutex> l(m);
     std::fprintf(stderr, "Sylvidia: %s\n", s.c_str());
-    if (path) if (FILE* f = std::fopen(path, "a")) { std::fprintf(f, "%s\n", s.c_str()); std::fclose(f); }
+    static const std::filesystem::path path = [] {
+        const auto p = std::filesystem::u8path(logPath());
+        std::error_code ec;
+        std::filesystem::create_directories(p.parent_path(), ec);
+        if (std::filesystem::file_size(p, ec) > (1 << 20) && !ec) std::filesystem::rename(p, std::filesystem::path(p) += ".old", ec);
+        return p;
+    }();
+    char when[32] = "";
+    const std::time_t now = std::time(nullptr);
+    if (const std::tm* t = std::localtime(&now)) std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", t);
+    std::ofstream(path, std::ios::app) << when << "  " << s << '\n';
 }
 
 // ---------------------------------------------------------------- parameters
@@ -157,7 +177,7 @@ std::string readString(OfxImageEffectHandle fx, const char* n) {
 }
 void writeString(OfxImageEffectHandle fx, const char* n, const std::string& v) {
     OfxParamHandle h = nullptr;
-    if (gParam->paramGetHandle(paramSet(fx), n, &h, nullptr) == kOfxStatOK) gParam->paramSetValue(h, v.c_str());
+    if (readString(fx, n) != v && gParam->paramGetHandle(paramSet(fx), n, &h, nullptr) == kOfxStatOK) gParam->paramSetValue(h, v.c_str());
 }
 void enable(OfxImageEffectHandle fx, std::initializer_list<const char*> names, bool on) {
     for (const char* n : names) {
@@ -174,6 +194,100 @@ Settings readSettings(OfxImageEffectHandle fx, double time) {
     return s;
 }
 
+bool connected(OfxImageEffectHandle fx, const char* clip) {
+    OfxImageClipHandle c = nullptr;
+    OfxPropertySetHandle p = nullptr;
+    return gFx->clipGetHandle(fx, clip, &c, &p) == kOfxStatOK && p && getInt(p, kOfxImageClipPropConnected);
+}
+OfxPropertySetHandle clipProps(OfxImageEffectHandle fx, const char* clip) {
+    OfxImageClipHandle c = nullptr;
+    OfxPropertySetHandle p = nullptr;
+    return gFx->clipGetHandle(fx, clip, &c, &p) == kOfxStatOK ? p : nullptr;
+}
+
+// ---------------------------------------------------------------- frames to analyze
+
+// Times this node has been rendered at
+struct Rendered { double lo = 1e300, hi = -1e300, last = NAN; };
+std::mutex gRenderedLock;
+std::map<const void*, Rendered>& rendered() { static auto* m = new std::map<const void*, Rendered>; return *m; }
+
+struct Range {
+    int first = 0, last = -1;
+    int cutFirst = 0, cutLast = -1;     // without handles
+    bool cutKnown = false;
+    Rendered shown;
+    std::string how;                    // where the numbers are from
+    int count() const { return last - first + 1; }
+    std::string text() const {
+        if (last < first) return "";
+        return std::to_string(first) + "-" + std::to_string(last) + " (" + std::to_string(count()) + " fr)";
+    }
+};
+
+// OpenFX has no property for "the part of the source that the timeline shows". Hosts tell it in different
+// places, so every one that could is looked at, and only an answer that fits the others is believed.
+Range framesToAnalyze(OfxImageEffectHandle fx, double time, bool log = false, int mode = -1) {
+    Range r;
+    auto cp = clipProps(fx, kOfxImageEffectSimpleSourceClipName), op = clipProps(fx, kOfxImageEffectOutputClipName);
+    if (!cp) return r;
+    struct Span { double a = 1, b = 0; bool ok() const { return std::isfinite(a) && std::isfinite(b) && b >= a && std::fabs(a) < 1e8 && std::fabs(b) < 1e8; } double length() const { return b - a + 1; } };
+    auto span = [](OfxPropertySetHandle p, const char* n) { Span s; if (p) { s.a = getDbl(p, n, 1, 0); s.b = getDbl(p, n, 0, 1); } return s; };
+    const Span media = span(cp, kOfxImageEffectPropFrameRange), mediaRaw = span(cp, kOfxImageEffectPropUnmappedFrameRange), out = span(op, kOfxImageEffectPropFrameRange), outRaw = span(op, kOfxImageEffectPropUnmappedFrameRange);
+    Span line;
+    double now = -1;
+    if (gTimeLine) {
+        if (gTimeLine->getTimeBounds && gTimeLine->getTimeBounds(fx, &line.a, &line.b) != kOfxStatOK) line = {};
+        if (gTimeLine->getTime) gTimeLine->getTime(fx, &now);
+    }
+    OfxPropertySetHandle ip = nullptr;
+    gFx->getPropertySet(fx, &ip);
+    const double duration = ip ? getDbl(ip, kOfxImageEffectInstancePropEffectDuration, -1) : -1;
+    Rendered seen;
+    { std::lock_guard<std::mutex> l(gRenderedLock); auto i = rendered().find(fx); if (i != rendered().end()) seen = i->second; }
+    r.shown = seen;
+    if (log) {
+        auto show = [](const Span& s) { char t[64]; std::snprintf(t, sizeof t, s.ok() ? "%g..%g" : "none", s.a, s.b); return std::string(t); };
+        char t[700];
+        std::snprintf(t, sizeof t, "host %s %s, %s context | source range %s, unmapped %s, %g fps | output range %s, unmapped %s, %g fps | effect duration %g | timeline bounds %s, time %g | action time %g | rendered so far %s, last %g",
+                      getStr(gHost->host, kOfxPropName).c_str(), getStr(gHost->host, kOfxPropVersionLabel).c_str(), ip ? getStr(ip, kOfxImageEffectPropContext).c_str() : "?", show(media).c_str(), show(mediaRaw).c_str(),
+                      getDbl(cp, kOfxImageEffectPropFrameRate, 0), show(out).c_str(), show(outRaw).c_str(), op ? getDbl(op, kOfxImageEffectPropFrameRate, 0) : 0, duration, show(line).c_str(), now, time, show({seen.lo, seen.hi}).c_str(), seen.last);
+        logLine(t);
+    }
+    if (!media.ok()) return r;
+    const int m0 = (int)std::ceil(media.a), m1 = (int)std::floor(media.b);
+    r.first = r.cutFirst = m0; r.last = r.cutLast = m1;
+    if (mode < 0) mode = readInt(fx, "analyzeRange", time, 0);
+    if (mode == 1) { r.how = "whole clip"; return r; }
+    if (mode == 2) {
+        r.first = std::max(m0, readInt(fx, "rangeStart", time, m0));
+        r.last = std::min(m1, readInt(fx, "rangeEnd", time, m1));
+        r.how = "custom range";
+        return r;
+    }
+    auto take = [&](const Span& s, const char* how) {
+        if (r.cutKnown || !s.ok()) return;
+        const double a = std::max(s.a, media.a), b = std::min(s.b, media.b);
+        if (b < a) return;
+        // another clock: the frame on the screen is one of the clip, but not in this part
+        if (seen.last >= media.a && seen.last <= media.b && (seen.last < a - 1 || seen.last > b + 1)) return;
+        // The length of a whole timeline that happens to overlap the clip. Only the effect's duration tells.
+        if (duration >= 1 && std::fabs(duration - s.length()) > 1.5 && s.a <= media.a && duration < media.length()) return;
+        r.cutFirst = (int)std::ceil(a); r.cutLast = (int)std::floor(b);
+        r.cutKnown = r.cutLast >= r.cutFirst && (s.a > media.a || s.b < media.b || std::fabs(duration - media.length()) < 1.5);
+        if (r.cutKnown) r.how = how; else { r.cutFirst = m0; r.cutLast = m1; }
+    };
+    take(line, "timeline bounds");
+    take(out, "output range");
+    take(outRaw, "output range, unmapped");
+    if (seen.hi >= seen.lo && std::fabs(seen.hi - seen.lo + 1 - duration) < 0.5) take({seen.lo, seen.hi}, "frames shown so far, as many as the effect is long");
+    if (!r.cutKnown) { r.how = "whole clip, the host does not tell which part is used"; return r; }
+    const int handles = std::max(0, readInt(fx, "handles", time, 0));
+    r.first = std::max(m0, r.cutFirst - handles);
+    r.last = std::min(m1, r.cutLast + handles);
+    return r;
+}
+
 void refreshUi(OfxImageEffectHandle fx, double time) {
     Settings s = readSettings(fx, time);
     bool ws = s.space == kWorldSpace, ext = s.depthSource == kDepthExternal, spot = s.shaftMode == kShaftSpot, on = s.shaftMode != kShaftOff;
@@ -181,7 +295,7 @@ void refreshUi(OfxImageEffectHandle fx, double time) {
     enable(fx, {"boundsX0", "boundsX1", "boundsY0", "boundsY1", "boundsZ0", "boundsZ1", "boundsFeather"}, ws && s.boundsOn);
     enable(fx, {"extChannel", "extNearIsWhite", "extIsDisparity"}, ext);
     enable(fx, {"depthModelSize", "edgeRefine"}, s.depthSource <= kDepthStable);
-    enable(fx, {"deflicker", "deflickerThreshold"}, s.depthSource == kDepthStable);
+    enable(fx, {"deflicker", "deflickerThreshold"}, s.depthSource <= kDepthStable);
     enable(fx, {"threshold", "softness"}, s.motivation == 0);
     enable(fx, {"shaftX", "shaftY"}, on && s.shaftMode != kShaftAngle);
     enable(fx, {"shaftZ"}, spot || (ws && s.shaftMode == kShaftPoint));
@@ -195,10 +309,26 @@ void refreshUi(OfxImageEffectHandle fx, double time) {
     tint("airKelvin", "airTint", "airRGB", s.airTint);
     tint("rayKelvin", "rayTint", "rayRGB", s.shaftTint);
     tint("virtualKelvin", "virtualTint", "virtualRGB", s.virtualTint);
-    bool custom = readInt(fx, "rangeMode", time, 0) == 1;
-    enable(fx, {"rangeStart", "rangeEnd"}, custom);
-    std::string id = readString(fx, "sceneId");
-    if (!id.empty() && !SceneCache::loadScene(id)) writeString(fx, "status", "The stored analysis is missing or from an older version. Analyze again");
+    const int mode = readInt(fx, "analyzeRange", time, 0);
+    enable(fx, {"handles"}, mode == 0);
+    enable(fx, {"rangeStart", "rangeEnd"}, mode == 2);
+
+    const Range r = framesToAnalyze(fx, time);
+    writeString(fx, "planned", r.text());
+    const std::string id = readString(fx, "sceneId");
+    if (id.empty()) return;
+    const ScenePtr sc = SceneCache::loadScene(id);
+    writeString(fx, "analyzed", sc ? Range{sc->first, sc->first + (int)sc->frames.size() - 1}.text() : "");
+    if (!sc) {
+        writeString(fx, "state", "Analyze again");
+        writeString(fx, "details", "The stored analysis is not on this computer, or it is from an older version. Press Analyze Scene again.");
+        writeString(fx, "device", "");
+    } else if (r.cutKnown && !(sc->has(r.cutFirst) && sc->has(r.cutLast))) {
+        writeString(fx, "state", "Cut changed: analyze");
+    } else {
+        const std::string state = readString(fx, "state");
+        if (state == "Not analyzed" || state == "Analyze again" || state == "Cut changed: analyze") writeString(fx, "state", "Analyzed");
+    }
 }
 
 // ---------------------------------------------------------------- images
@@ -224,17 +354,6 @@ struct Image {
         return img.data != nullptr && img.width() > 0 && img.height() > 0;
     }
 };
-bool connected(OfxImageEffectHandle fx, const char* clip) {
-    OfxImageClipHandle c = nullptr;
-    OfxPropertySetHandle p = nullptr;
-    return gFx->clipGetHandle(fx, clip, &c, &p) == kOfxStatOK && p && getInt(p, kOfxImageClipPropConnected);
-}
-OfxPropertySetHandle clipProps(OfxImageEffectHandle fx, const char* clip) {
-    OfxImageClipHandle c = nullptr;
-    OfxPropertySetHandle p = nullptr;
-    return gFx->clipGetHandle(fx, clip, &c, &p) == kOfxStatOK ? p : nullptr;
-}
-
 // ---------------------------------------------------------------- shot data
 
 using DepthPtr = std::shared_ptr<const DepthMap>;
@@ -284,15 +403,17 @@ DepthPtr alignedCached(const ScenePtr& sc, int frame, const DepthPtr& raw) {
 ScenePtr inSpace(const ScenePtr& sc, int space) {
     if (!sc || sc->space == space) return sc;
     static std::mutex m;
-    static ScenePtr from, to;
+    static auto* made = new std::list<std::pair<std::weak_ptr<const Scene>, ScenePtr>>;
     std::lock_guard<std::mutex> l(m);
-    if (from == sc && to->space == space) return to;
+    made->remove_if([](const auto& e) { return e.first.expired(); });
+    for (auto& e : *made) if (e.first.lock() == sc && e.second->space == space) return e.second;
     auto n = std::make_shared<Scene>(*sc);
     n->space = space;
     const int a = colorSpace(sc->space).curve, b = colorSpace(space).curve;
     for (auto& p : n->cloud) for (float* v : {&p.r, &p.g, &p.b, &p.peak}) *v = decodeValue(b, encodeValue(a, *v));
-    from = sc; to = n;
-    return to;
+    made->push_front({sc, n});
+    if (made->size() > 8) made->pop_back();
+    return n;
 }
 
 ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
@@ -314,21 +435,28 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
 
     const ColorSpace& cs = colorSpace(s.colorSpace);
     int level = s.depthModelSize;
+    auto steady = [fx, frame, luma = lumaWeights(cs), strength = s.deflicker, limit = s.deflickerThreshold](const float* p, int w, int h, const DepthPtr& raw) {
+        return steadyDepth(fx, frame, p, w, h, luma, raw, strength, limit);
+    };
     if (s.depthSource == kDepthLive || id.empty()) {
-        f.estimate = [&cs, level](const float* p, int w, int h) { return estimateCached(p, w, h, cs, level); };
+        f.estimate = [&cs, level, steady](const float* p, int w, int h) { return steady(p, w, h, estimateCached(p, w, h, cs, level)); };
+        f.hasAlign = true;
         return f;
     }
     DepthPtr d = SceneCache::loadDepth(id, frame);
-    if (!d) {
-        f.estimate = [&cs, level, id, frame](const float* p, int w, int h) {
-            auto r = estimateCached(p, w, h, cs, level);
-            SceneCache::saveDepth(id, frame, *r);
-            return r;
+    if (!d || !inScene) {               // outside the analysis: kept on disk as the network gave it, steadied every time
+        f.estimate = [&cs, level, id, frame, steady, d](const float* p, int w, int h) {
+            auto r = d;
+            if (!r || r->w != w || r->h != h) {
+                r = estimateCached(p, w, h, cs, level);
+                if (SceneCache::saveDepth(id, frame, *r)) if (auto kept = SceneCache::loadDepth(id, frame)) r = kept; // the same as next time
+            }
+            return steady(p, w, h, r);
         };
+        f.hasAlign = true;
         return f;
     }
     f.hasAlign = true;
-    if (!inScene) { normaliseDepth(*d, f.a, f.b); f.depth = d; return f; }
     DepthPtr centre = alignedCached(sc, frame, d);
     f.depth = centre;                   // a = 1, b = 0
     if (s.deflicker <= 0) return f;
@@ -400,10 +528,13 @@ OfxStatus describeInContext(OfxImageEffectHandle fx) {
     Definer d{paramSet(fx), ""};
     Settings s;
     visitParams(d, s);
-    auto p = d.define(kOfxParamTypeString, "sceneId", "Analysis Id", nullptr);
-    setInt(p, kOfxParamPropSecret, 1);
-    setInt(p, kOfxParamPropAnimates, 0);
-    setStr(p, kOfxParamPropDefault, "");
+    for (const char* n : {"sceneId", "details"}) {
+        auto p = d.define(kOfxParamTypeString, n, n, nullptr);
+        setInt(p, kOfxParamPropSecret, 1);
+        setInt(p, kOfxParamPropAnimates, 0);
+        setInt(p, kOfxParamPropEvaluateOnChange, std::strcmp(n, "details") != 0);
+        setStr(p, kOfxParamPropDefault, "");
+    }
     return kOfxStatOK;
 }
 
@@ -432,32 +563,38 @@ void decodeImage(const HostImage& im, int curve, float* out) {
     });
 }
 
-std::string analyze(OfxImageEffectHandle fx, double time) {
+struct Declined : std::runtime_error { using runtime_error::runtime_error; };
+struct Report { std::string state, device, details; };
+Report analyze(OfxImageEffectHandle fx, double time) {
     Settings s = readSettings(fx, time);
     const ColorSpace& cs = colorSpace(s.colorSpace);
     auto cp = clipProps(fx, kOfxImageEffectSimpleSourceClipName);
     if (!cp) throw std::runtime_error("no source clip");
     double par = getDbl(cp, kOfxImagePropPixelAspectRatio, 1);
     if (!(par > 0)) par = 1;
-    int first = (int)std::ceil(getDbl(cp, kOfxImageEffectPropFrameRange, 0, 0)), last = (int)std::floor(getDbl(cp, kOfxImageEffectPropFrameRange, 0, 1));
-    if (readInt(fx, "rangeMode", time, 0) == 1) {
-        first = std::max(first, readInt(fx, "rangeStart", time, first));
-        last = std::min(last, readInt(fx, "rangeEnd", time, last));
-    }
+    const Range range = framesToAnalyze(fx, time, true), used = framesToAnalyze(fx, time, false, 0);
+    logLine(used.cutKnown ? "used in the timeline: " + std::to_string(used.cutFirst) + "-" + std::to_string(used.cutLast) + " according to " + used.how : "used in the timeline: unknown");
+    int first = range.first, last = range.last;
     if (last < first) throw std::runtime_error("the frame range is empty");
     if (last - first > 100000) throw std::runtime_error("the host reports no usable clip length, set a custom range");
+    if (readInt(fx, "analyzeRange", time, 0) == 0 && !range.cutKnown && range.count() > 300 && gMsg) {
+        std::string ask = "Resolve does not tell which part of this clip the timeline uses. Analyze the whole clip, " + std::to_string(range.count()) + " frames?\n\nTo analyze less, answer No, set Frames to Custom Range and enter the first and last frame.";
+        if (range.shown.hi >= range.shown.lo) ask += " Shown in the viewer so far: " + std::to_string((int)range.shown.lo) + " to " + std::to_string((int)range.shown.hi) + ".";
+        if (gMsg->message(fx, kOfxMessageQuestion, "", "%s", ask.c_str()) == kOfxStatReplyNo) throw Declined(ask);
+    }
     if (!DepthEngine::get().available()) throw std::runtime_error(DepthEngine::get().error());
 
     const std::string id = SceneCache::newId();
     struct Progress {
         OfxImageEffectHandle fx;
         bool on;
-        explicit Progress(OfxImageEffectHandle f) : fx(f) { on = gProgress && gProgress->progressStart(fx, "Sylvidia: analyzing scene") == kOfxStatOK; }
+        Progress(OfxImageEffectHandle f, const std::string& label) : fx(f) { on = gProgress && gProgress->progressStart(fx, label.c_str()) == kOfxStatOK; }
         bool step(double v) { return !on || gProgress->progressUpdate(fx, v) != kOfxStatReplyNo; }
         ~Progress() { if (on) gProgress->progressEnd(fx); }
-    } progress(fx);
+    } progress(fx, "Sylvidia: analyzing frames " + range.text());
+    logLine("analyzing frames " + range.text() + ": " + range.how);
 
-    const int count = last - first + 1;
+    int count = last - first + 1;
     std::vector<float> before;
     int repeats = 0;
     double aspect = 1;
@@ -514,12 +651,17 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
             if (!progress.step(0.95 * (f - first) / count)) throw std::runtime_error("cancelled");
             Image src;
             auto t = Clock::now();
-            if (!src.fetch(fx, kOfxImageEffectSimpleSourceClipName, f)) throw std::runtime_error("the host did not deliver frame " + std::to_string(f));
+            if (!src.fetch(fx, kOfxImageEffectSimpleSourceClipName, f)) {
+                // Handles are welcome but not needed, should the host keep them back
+                if (f < range.cutFirst && !builder) { first = f + 1; count = last - first + 1; continue; }
+                if (f > range.cutLast && builder) { last = f - 1; count = last - first + 1; break; }
+                throw std::runtime_error("the host did not deliver frame " + std::to_string(f));
+            }
             tHost += since(t);
             t = Clock::now();
             const HostImage& im = src.img;
             const int W = im.width(), H = im.height();
-            if (f == first) {
+            if (!builder) {
                 aspect = (double)W / H * par;
                 DepthEngine::inputSize(s.depthModelSize, aspect, z.nw, z.nh);
                 z.tw = 512; z.th = std::clamp((int)std::lround(512 / aspect), 96, 768);
@@ -597,18 +739,33 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
         std::snprintf(times, sizeof times, "analysis of %d frames: %.1f s (host %.1f, prepare %.1f, depth %.1f for %d frames with %.1f to load the network, motion %.1f, tracking %.1f), camera %.1f s", count, tFrames, tHost, tPrepare, tDepth,
                       fill->estimated(), DepthEngine::get().loading() - loadedBefore, tWork - tDepth - tTrack, tTrack, since(began) - tFrames);
         logLine(times);
+        double slide = 0, turn = 0; // the largest distance from the first pose
+        for (auto& p : sc.frames) {
+            const auto &q = p.pose, &o = sc.frames[0].pose;
+            double d2 = 0, tr = 0;
+            for (int i = 0; i < 3; i++) d2 += (q.t[i] - o.t[i]) * (q.t[i] - o.t[i]);
+            for (int i = 0; i < 9; i++) tr += q.R[i] * o.R[i];
+            slide = std::max(slide, std::sqrt(d2));
+            turn = std::max(turn, std::acos(std::clamp((tr - 1) / 2, -1.0, 1.0)) * 57.29578);
+        }
+        std::snprintf(times, sizeof times, "camera path: up to %.4f away and %.2f degrees turned", slide, turn);
+        logLine(times);
         if (!SceneCache::saveScene(id, sc)) throw std::runtime_error("cannot write to " + SceneCache::root());
         writeString(fx, "sceneId", id);
         const std::string device = DepthEngine::get().provider(), why = DepthEngine::get().error(), slow = DepthEngine::get().slowReason();
         logLine("depth network on " + device + (why.empty() ? "" : " (" + why + ")"));
-        char msg[400];
-        std::snprintf(msg, sizeof msg, "Frames %d-%d in %.0f s, FOV %.0f, track error %.2f%%, %zuk points, depth on %s%s%.160s%s", first, last, since(began), sc.fov, sc.error, sc.cloud.size() / 1000,
-                      device.c_str(), slow.empty() ? "" : " (slow: ", slow.c_str(), slow.empty() ? "" : ")");
+        char msg[900];
+        std::snprintf(msg, sizeof msg, "Frames %d-%d (%d frames: %s)\nTime: %.0f s, of which the depth network took %.0f s for %d frames\nDepth ran on: %s%s%.300s\nLens: %.0f degrees, track error %.2f%%\nPoint cloud: %zuk points",
+                      first, last, count, range.how.c_str(), since(began), tDepth, fill->estimated(), device.c_str(), slow.empty() ? "" : ", which is slow: ", slow.c_str(), sc.fov, sc.error, sc.cloud.size() / 1000);
+        Report rep{"", slow.empty() ? device : device + " (slow)", msg};
+        std::snprintf(msg, sizeof msg, "Done in %.0f s", since(began));
+        rep.state = msg;
         if (count > 1 && repeats == count - 1) { // a still, or a host that ignores the requested time
             logLine("analysis: the host delivered the same picture for every frame");
-            return std::string(msg) + ". Every frame was the same picture, so camera motion is unknown";
-        }
-        return msg;
+            rep.state = "Done, but all same";
+            rep.details += "\nEvery frame was the same picture, so camera motion is unknown";
+        } else if (range.how.rfind("whole clip,", 0) == 0) rep.details += "\nResolve did not say which part of the clip the timeline uses. Choose Custom Range to analyze less.";
+        return rep;
     } catch (...) {
         SceneCache::remove(id);
         throw;
@@ -616,14 +773,23 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
 }
 
 OfxStatus instanceChanged(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
+    if (getStr(in, kOfxPropType) == kOfxTypeClip) { refreshUi(fx, getDbl(in, kOfxPropTime)); return kOfxStatOK; }
     if (getStr(in, kOfxPropType) != kOfxTypeParameter) return kOfxStatReplyDefault;
     std::string name = getStr(in, kOfxPropName);
     double time = getDbl(in, kOfxPropTime);
     if (name == "analyze") {
         try {
-            writeString(fx, "status", analyze(fx, time));
+            const Report done = analyze(fx, time);
+            writeString(fx, "details", done.details);
+            writeString(fx, "device", done.device);
+            writeString(fx, "state", done.state);
+            refreshUi(fx, time);
+        } catch (Declined& e) {
+            writeString(fx, "state", "Set Custom Range");
+            writeString(fx, "details", e.what());
         } catch (std::exception& e) {
-            writeString(fx, "status", std::string("Analysis stopped: ") + e.what());
+            writeString(fx, "state", std::strcmp(e.what(), "cancelled") ? "Stopped: see details" : "Cancelled");
+            writeString(fx, "details", std::string("Analysis stopped: ") + e.what());
             if (std::strcmp(e.what(), "cancelled")) showError(fx, std::string("Analysis stopped: ") + e.what());
         }
         return kOfxStatOK;
@@ -631,11 +797,20 @@ OfxStatus instanceChanged(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
     if (name == "clear") {
         SceneCache::remove(readString(fx, "sceneId"));
         writeString(fx, "sceneId", "");
-        writeString(fx, "status", "Not analyzed yet");
+        writeString(fx, "state", "Not analyzed");
+        for (const char* n : {"analyzed", "device", "details"}) writeString(fx, n, "");
+        return kOfxStatOK;
+    }
+    if (name == "showDetails") {
+        refreshUi(fx, time);            // playing the clip may have told more about the cut
+        std::string d = readString(fx, "details"), log = "Log file: " + logPath();
+        if (readString(fx, "state") == "Cut changed: analyze") d = "The timeline now uses frames that were not analyzed: " + readString(fx, "planned") + ". Press Analyze Scene again.\n\n" + d;
+        log = "Will analyze: " + framesToAnalyze(fx, time).text() + "\n" + log;
+        if (gMsg) gMsg->message(fx, kOfxMessageMessage, "", "%s", ((d.empty() ? std::string("This clip has not been analyzed.") : d) + "\n\n" + log).c_str());
         return kOfxStatOK;
     }
     if (name == "unload") { DepthEngine::get().unload(); return kOfxStatOK; }
-    static const char* const drive[] = {"space", "depthSource", "motivation", "shaftMode", "boundsOn", "rangeMode", "airMode", "rayMode", "virtualMode"};
+    static const char* const drive[] = {"space", "depthSource", "motivation", "shaftMode", "boundsOn", "analyzeRange", "handles", "rangeStart", "rangeEnd", "airMode", "rayMode", "virtualMode"};
     if (std::find(std::begin(drive), std::end(drive), name) != std::end(drive)) refreshUi(fx, time);
     return kOfxStatOK;
 }
@@ -657,6 +832,7 @@ OfxStatus clipPreferences(OfxImageEffectHandle fx, OfxPropertySetHandle out) {
 
 OfxStatus renderAction(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
     double time = getDbl(in, kOfxPropTime);
+    { std::lock_guard<std::mutex> l(gRenderedLock); Rendered& q = rendered()[fx]; q.lo = std::min(q.lo, time); q.hi = std::max(q.hi, time); q.last = time; }
     int win[4];
     for (int i = 0; i < 4; i++) win[i] = getInt(in, kOfxImageEffectPropRenderWindow, 0, i);
     Settings s = readSettings(fx, time);
@@ -732,12 +908,19 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
             gParam = (const OfxParameterSuiteV1*)gHost->fetchSuite(gHost->host, kOfxParameterSuite, 1);
             gMsg = (const OfxMessageSuiteV1*)gHost->fetchSuite(gHost->host, kOfxMessageSuite, 1);
             gProgress = (const OfxProgressSuiteV1*)gHost->fetchSuite(gHost->host, kOfxProgressSuite, 1);
+            gTimeLine = (const OfxTimeLineSuiteV1*)gHost->fetchSuite(gHost->host, kOfxTimeLineSuite, 1);
             return gFx && gProp && gParam ? kOfxStatOK : kOfxStatErrMissingHostFeature;
         }
         if (!std::strcmp(action, kOfxActionUnload)) { DepthEngine::get().unload(); stopWorkers(); return kOfxStatOK; }
         if (!std::strcmp(action, kOfxActionDescribe)) return describe(fx);
+        if (!std::strcmp(action, kOfxActionDestroyInstance)) {
+            forgetSteadyDepth(fx);
+            std::lock_guard<std::mutex> l(gRenderedLock);
+            rendered().erase(fx);
+            return kOfxStatOK;
+        }
         if (!std::strcmp(action, kOfxImageEffectActionDescribeInContext)) return describeInContext(fx);
-        if (!std::strcmp(action, kOfxActionCreateInstance)) { refreshUi(fx, 0); return kOfxStatOK; }
+        if (!std::strcmp(action, kOfxActionCreateInstance) || !std::strcmp(action, kOfxActionBeginInstanceEdit)) { refreshUi(fx, 0); return kOfxStatOK; }
         if (!std::strcmp(action, kOfxActionInstanceChanged)) return instanceChanged(fx, in);
         if (!std::strcmp(action, kOfxImageEffectActionIsIdentity)) return isIdentity(fx, in, out);
         if (!std::strcmp(action, kOfxImageEffectActionGetClipPreferences)) return clipPreferences(fx, out);

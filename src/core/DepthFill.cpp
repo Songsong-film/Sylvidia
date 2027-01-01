@@ -6,16 +6,17 @@
 #include "../gpu/Backend.h"
 
 namespace sy {
-namespace {
-using Img = std::vector<float>;
-
-float at(const float* i, int w, int h, float x, float y) {
+float sampleBilinear(const float* i, int w, int h, float x, float y) {
     x = std::clamp(x, 0.0f, w - 1.001f); y = std::clamp(y, 0.0f, h - 1.001f);
     int ix = (int)x, iy = (int)y;
     float tx = x - ix, ty = y - iy;
     const float* p = i + (size_t)iy * w + ix;
     return (p[0] * (1 - tx) + p[1] * tx) * (1 - ty) + (p[w] * (1 - tx) + p[w + 1] * tx) * ty;
 }
+
+namespace {
+using Img = std::vector<float>;
+inline float at(const float* i, int w, int h, float x, float y) { return sampleBilinear(i, w, h, x, y); }
 
 Img half(const Img& s, int w, int h) {
     int nw = w / 2, nh = h / 2;
@@ -181,11 +182,41 @@ DepthFill::Flow DepthFill::follow(const Flow& a, const Flow& b) const {
     return f;
 }
 
+std::vector<std::vector<float>> DepthFill::pyramid(std::vector<float> gray) const {
+    std::vector<std::vector<float>> p{std::move(gray)};
+    for (int l = 1; l < 6 && std::min(w_, h_) >> l >= 2 * kPatch; l++) p.push_back(half(p.back(), w_ >> (l - 1), h_ >> (l - 1)));
+    return p;
+}
+
+DepthFill::Flow DepthFill::between(const std::vector<float>& a, const std::vector<float>& b, int w, int h) {
+    const DepthFill d(w, h, nullptr, nullptr);
+    const Frame fa{0, d.pyramid(a), {}, {}}, fb{1, d.pyramid(b), {}, {}};
+    Flow f = d.measure(fa, fb);
+    d.confirm(f, d.measure(fb, fa));
+    return f;
+}
+
+bool fitDepth(std::vector<std::array<float, 3>>& p, double soft, double first, float& scale, float& offset) {
+    if (p.size() <= 50) return false;
+    bool found = false;
+    for (int it = 0; it < 10; it++) {
+        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (auto& q : p) { sw += q[2]; sx += q[2] * q[0]; sy += q[2] * q[1]; sxx += (double)q[2] * q[0] * q[0]; sxy += (double)q[2] * q[0] * q[1]; }
+        const double det = sw * sxx - sx * sx;
+        if (!(det > 1e-9 * sw * sxx)) break;
+        const double s = (sw * sxy - sx * sy) / det;
+        if (!(s > 0.2 * first && s < 5 * first)) return false;
+        scale = (float)s; offset = (float)((sy - s * sx) / sw);
+        found = true;
+        for (auto& q : p) { const double e = (scale * q[0] + offset - q[1]) / soft; q[2] = (float)(1 / (1 + e * e)); }
+    }
+    return found;
+}
+
 void DepthFill::add(std::vector<float> gray, std::vector<float> net) {
     Frame f;
     f.index = n_++;
-    f.pyr.push_back(std::move(gray));
-    for (int l = 1; l < 6 && std::min(w_, h_) >> l >= 2 * kPatch; l++) f.pyr.push_back(half(f.pyr.back(), w_ >> (l - 1), h_ >> (l - 1)));
+    f.pyr = pyramid(std::move(gray));
     if (open_.empty()) {
         open_.push_back(std::move(f));
         net_ = std::move(net);
@@ -243,16 +274,7 @@ void DepthFill::close(const std::vector<float>& net) {
         normaliseDepth(next, na, nb);
         const double soft = na > 0 ? 0.05 / na : 1;
         apart = (float)soft;
-        for (int it = 0; it < 10 && p.size() > 50; it++) {
-            double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
-            for (auto& q : p) { sw += q[2]; sx += q[2] * q[0]; sy += q[2] * q[1]; sxx += (double)q[2] * q[0] * q[0]; sxy += (double)q[2] * q[0] * q[1]; }
-            const double det = sw * sxx - sx * sx;
-            if (!(det > 1e-9 * sw * sxx)) break;
-            const double ns = (sw * sxy - sx * sy) / det;
-            if (!(ns > 0.2 && ns < 5)) { s = 1; o = 0; break; }
-            s = (float)ns; o = (float)((sy - ns * sx) / sw);
-            for (auto& q : p) { double e = (s * q[0] + o - q[1]) / soft; q[2] = (float)(1 / (1 + e * e)); }
-        }
+        if (!fitDepth(p, soft, 1, s, o)) { s = 1; o = 0; }
     }
     // from every open frame forward to the new network frame
     std::vector<Flow> ahead(n), behind(n);

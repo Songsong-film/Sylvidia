@@ -33,9 +33,16 @@ template <class V> void visitParams(V& v, Settings& s) {
 
     v.group("gScene", "Scene Analysis", true);
     v.button("analyze", "Analyze Scene", "Computes stable depth, camera path and point cloud for the clip and stores them on disk");
-    v.text("status", "Status", "Not analyzed yet");
+    // Short lines: the panel cuts off long ones. "details" has the whole story.
+    v.text("state", "Status", "Not analyzed");
+    v.text("planned", "Will Analyze", "");
+    v.text("analyzed", "Analyzed", "");
+    v.text("device", "Depth Device", "");
+    v.button("showDetails", "Show Details", "Everything about the last analysis, and where the log file is");
     v.extraChoice("motion", "Camera Motion", 0, {"Handheld / Complex", "Smooth", "Locked Off"}, "What to expect from the camera path. Used by Analyze Scene");
-    v.extraChoice("rangeMode", "Frames", 0, {"Whole Clip", "Custom Range"}, "Used by Analyze Scene");
+    // Was "rangeMode" up to 0.1.3, with the whole clip as its default
+    v.extraChoice("analyzeRange", "Frames", 0, {"Used in Timeline", "Whole Clip", "Custom Range"}, "Used by Analyze Scene. Whole Clip takes every frame of the source file, also those cut away");
+    v.extraInt("handles", "Handles", 0, 0, 1000, "Frames to add before and after the part used in the timeline, as far as the clip has them");
     v.extraInt("rangeStart", "First Frame", 0, 0, 1000000, "First frame of a custom range");
     v.extraInt("rangeEnd", "Last Frame", 100, 0, 1000000, "Last frame of a custom range");
     v.real("fov", "Lens FOV (0 = Auto)", s.fov, 0, 120, "Horizontal field of view in degrees. Auto finds it from the camera motion");
@@ -49,7 +56,7 @@ template <class V> void visitParams(V& v, Settings& s) {
              "Live follows the playhead. Stable uses the analysis and computes missing frames on demand");
     v.choice("depthModelSize", "Depth Detail", s.depthModelSize, {"Fast", "Standard", "Fine", "Finest (tiled)"}, "Resolution given to the depth network. Finest adds overlapping tiles and takes about ten times longer than Standard. Analyze again after changing it");
     v.real("edgeRefine", "Edge Refinement", s.edgeRefine, 0, 1, "Snaps depth edges to the edges of the full-resolution picture");
-    v.real("deflicker", "Deflicker Strength", s.deflicker, 0, 1, "Averages neighboring analyzed frames");
+    v.real("deflicker", "Deflicker Strength", s.deflicker, 0, 1, "Averages with neighboring frames: analyzed ones on both sides, or without an analysis the one shown before");
     v.real("deflickerThreshold", "Deflicker Threshold", s.deflickerThreshold, 0.005, 0.5, "Larger differences are treated as motion and left alone. Lower it to remove trails");
     v.real("nearLimit", "Near Limit", s.nearLimit, 0, 1, "2D and Ambient haze starts behind this distance. For light sources in 3D use Haze Bounds");
     v.real("farLimit", "Far Limit", s.farLimit, 0, 1, "Haze reaches full depth here, 2D and Ambient");

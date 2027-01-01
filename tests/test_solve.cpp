@@ -87,11 +87,54 @@ static int run(const char* name, bool move, Motion motion, double fov, double ra
     return !ok;
 }
 
+// Somebody walks about close to the camera and covers a good part of the picture. How much of that
+// ends up in the camera path?
+static int walk(const char* name, int kind) { // 0 tripod, 1 held in place, 2 moving
+    const int N = 48, W = 512, H = 288;
+    auto camera = [kind](int f) {
+        synth::Cam c = synth::camera(f, kind == 2);
+        if (kind == 1) {
+            const double y = 0.006 * std::sin(f * 0.7) + 0.004 * std::sin(f * 0.23), p = 0.004 * std::sin(f * 0.5);
+            c.pose.R = {std::cos(y), std::sin(y) * std::sin(p), std::sin(y) * std::cos(p), 0, std::cos(p), -std::sin(p), -std::sin(y), std::cos(y) * std::sin(p), std::cos(y) * std::cos(p)};
+        }
+        c.actor = c.pose.t[0] + 0.35 * std::sin(f * 0.11) + 0.1;
+        return c;
+    };
+    std::vector<std::vector<float>> cs(N), zs(N);
+    parallelRows(N, [&](int a, int e) { for (int f = a; f < e; f++) synth::renderAA(camera(f), W, H, cs[f], zs[f]); });
+    SceneBuilder b(0, N, (double)W / H);
+    std::mt19937 rng(gSeed);
+    std::normal_distribution<float> g(0, 1);
+    for (int f = 0; f < N; f++) {
+        std::vector<float> gray((size_t)W * H);
+        for (size_t i = 0; i < gray.size(); i++) gray[i] = std::log2(1 + 20 * (0.21f * cs[f][i * 4] + 0.72f * cs[f][i * 4 + 1] + 0.07f * cs[f][i * 4 + 2])) / 6 + 0.004f * g(rng);
+        DepthMap d{W, H, {}};
+        const float s = 3.0f * (1 + 0.12f * g(rng)), o = 0.4f + 0.08f * g(rng);
+        for (float z : zs[f]) d.v.push_back(s / z + o + 0.006f * g(rng));
+        b.addFrame(gray, W, H, d, std::vector<float>(64 * 36 * 4, 0.1f), 64, 36);
+    }
+    const Scene sc = b.solve(Motion::Handheld, 50, 0);
+    double num = 0, den = 1e-12, slide = 0, len = 0, rot = 0;
+    for (int f = 0; f < N; f++) for (int k = 0; k < 3; k++) { const double t = camera(f).pose.t[k], u = sc.frames[f].pose.t[k]; num += t * u; den += u * u; }
+    for (int f = 0; f < N; f++) {
+        const sy::Pose p = camera(f).pose, &q = sc.frames[f].pose;
+        double e = 0, l = 0, tr = 0;
+        for (int k = 0; k < 3; k++) { e += std::pow(p.t[k] - (kind == 2 ? num / den : 1) * q.t[k], 2); l += p.t[k] * p.t[k]; }
+        for (int k = 0; k < 9; k++) tr += p.R[k] * q.R[k];
+        slide = std::max(slide, std::sqrt(e)); len = std::max(len, std::sqrt(l)); rot = std::max(rot, std::acos(std::min(1.0, (tr - 1) / 2)) * 57.2958);
+    }
+    const bool ok = kind == 2 ? slide < 0.05 * len && rot < 1 : slide < 1e-4 && rot < 0.1;
+    std::printf("%s somebody walks past, camera %-14s path error %.4f of %.2f, rotation %.3f deg\n", ok ? "ok  " : "FAIL", name, slide, len, rot);
+    return !ok;
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) gSeed = std::atoi(argv[1]);
     int bad = 0;
     bad += run("handheld, known lens", true, Motion::Handheld, 50, 0, 0.02, 0.6, 0.04);
     bad += run("handheld, automatic", true, Motion::Handheld, 0, 0, 0.03, 1.0, 0.05);
+    bad += walk("on a tripod,", 0);
+    bad += walk("held in place,", 1);
     bad += run("locked-off camera", false, Motion::Static, 0, 0, 1, 1, 0.02);
     return bad;
 }
