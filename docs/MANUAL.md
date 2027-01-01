@@ -345,7 +345,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 
 | 증상 | 확인할 것 |
 |---|---|
-| Effects 목록에 Sylvidia가 없음 | 폴더 전체를 복사했는지, 위치가 맞는지 확인하고 Resolve를 다시 시작합니다. macOS는 [공증 안내](#1-설치)를 봅니다. |
+| Effects 목록에 Sylvidia가 없음 | Resolve를 다시 시작합니다. 그래도 없으면 [설치 폴더](#1-설치)에 `Sylvidia.ofx.bundle`이 있는지 보고, 없으면 다시 설치합니다. |
 | 효과가 전혀 보이지 않음 | `Light Sources` 화면이 검으면 Threshold를 낮추거나 `Ambient`로 바꿉니다. Mix와 Density가 0이 아닌지 봅니다. |
 | 화면 전체가 하얗게 뜸 | Color Space가 맞는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
 | `Haze / Smoke`로 바꾸자 너무 밝음 | Airlight Luminance를 0.2 정도로 낮춥니다. 빛줄기나 가상 조명이 밝으면 Volumetric Light와 Virtual Light의 Luminance도 각각 낮춥니다. |
