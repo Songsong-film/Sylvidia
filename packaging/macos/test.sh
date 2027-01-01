@@ -6,6 +6,9 @@ b=/Library/OFX/Plugins/Sylvidia.ofx.bundle
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; exit 1; }
 pkgutil --payload-files "$pkg" | grep -q Sylvidia.ofx$ || bad "payload"
+pkgutil --expand "$pkg" /tmp/expanded
+cat /tmp/expanded/Sylvidia.pkg/PackageInfo
+tr -d '\n' < /tmp/expanded/Sylvidia.pkg/PackageInfo | grep -Eq '<relocate>[[:space:]]*<bundle' && bad "the installer may follow a copy elsewhere"
 sudo installer -pkg "$pkg" -target /
 [ "$(stat -f %Su:%Sg "$b")" = root:wheel ] && ok "installed into $b" || bad "owner"
 codesign --verify --strict "$b" && ok "the signature is intact" || bad "signature"

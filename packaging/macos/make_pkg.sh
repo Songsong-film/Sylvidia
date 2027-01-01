@@ -21,7 +21,15 @@ codesign --verify --strict "$tmp/root/Sylvidia.ofx.bundle"
 # Without this the installer follows a copy of the bundle elsewhere on the disk, and skips
 # a version that is not newer.
 pkgbuild --analyze --root "$tmp/root" "$tmp/parts.plist" > /dev/null
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" -c "Set :0:BundleIsVersionChecked false" "$tmp/parts.plist"
+buddy() { /usr/libexec/PlistBuddy -c "$1" "$tmp/parts.plist" > /dev/null 2>&1; }
+if buddy "Print :0"; then
+    # Which keys --analyze writes depends on the kind of bundle.
+    for key in BundleIsRelocatable BundleIsVersionChecked; do
+        buddy "Delete :0:$key" || true
+        /usr/libexec/PlistBuddy -c "Add :0:$key bool false" "$tmp/parts.plist"
+    done
+fi
+cat "$tmp/parts.plist"
 pkgbuild --root "$tmp/root" --component-plist "$tmp/parts.plist" --identifier com.songsongfilm.Sylvidia.pkg --version "$version" \
     --install-location /Library/OFX/Plugins --ownership recommended "$tmp/Sylvidia.pkg"
 
