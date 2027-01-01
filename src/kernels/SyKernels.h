@@ -45,7 +45,7 @@
   SY_FN sy_f4 operator+(sy_f4 a, sy_f4 b) { return F4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w); }
   SY_FN sy_f4 operator*(sy_f4 a, float s) { return F4(a.x * s, a.y * s, a.z * s, a.w * s); }
   #if !defined(__CUDACC__)
-    using std::exp; using std::log2; using std::pow; using std::sqrt;
+    using std::exp; using std::log2; using std::log10; using std::pow; using std::sqrt;
     using std::atan; using std::atan2; using std::floor; using std::fabs; using std::sin; using std::cos;
   #endif
 #endif
@@ -79,7 +79,9 @@ SY_FN float sy_finite(float v) {
 SY_FN float sy_dot3(sy_f3 a, sy_f3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 SY_FN float sy_len3(sy_f3 a) { return sqrt(sy_dot3(a, a)); }
 SY_FN sy_f3 sy_norm3(sy_f3 a) { return a * (1.0f / sy_max(sy_len3(a), 1e-8f)); }
-SY_FN float sy_luma(sy_f3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
+SY_FN float sy_exp2(float v) { return exp(v * 0.69314718056f); }
+SY_FN float sy_exp10(float v) { return exp(v * 2.30258509299f); }
+SY_FN float sy_luma(GL const SyParams* P, sy_f3 c) { return c.x * P->lumaR + c.y * P->lumaG + c.z * P->lumaB; }
 
 SY_FN sy_f4 sy_ld4(GL const float* p, int w, int h, int x, int y) {
     int i = (sy_iclamp(y, 0, h - 1) * w + sy_iclamp(x, 0, w - 1)) * 4;
@@ -105,10 +107,48 @@ SY_FN sy_f4 sy_bilin4(GL const float* p, int w, int h, float u, float v) {
          + sy_ld4(p, w, h, ix, iy + 1) * ((1.0f - tx) * ty) + sy_ld4(p, w, h, ix + 1, iy + 1) * (tx * ty);
 }
 
-// ---------------------------------------------------------------- Rec.709, gamma 2.4
+// ---------------------------------------------------------------- transfer curves
 
-SY_FN float sy_decode(float v) { return v < 0.0f ? -pow(-v, 2.4f) : pow(v, 2.4f); }
-SY_FN float sy_encode(float v) { return v < 0.0f ? -pow(-v, 0.41666667f) : pow(v, 0.41666667f); }
+SY_FN float sy_decode(int c, float v) {
+    if (c == SY_CURVE_DI) return v > 0.02740668f ? sy_exp2(v / 0.07329248f - 7.0f) - 0.0075f : v / 10.44426855f;
+    if (c == SY_CURVE_ACESCCT) return v > 0.155251141552511f ? sy_exp2(v * 17.52f - 9.72f) : (v - 0.0729055341958355f) / 10.5402377416545f;
+    if (c == SY_CURVE_ACESCC) return v < -0.3013698630f ? (sy_exp2(v * 17.52f - 9.72f) - 0.0000152587890625f) * 2.0f : sy_exp2(v * 17.52f - 9.72f);
+    if (c == SY_CURVE_G24) return v < 0.0f ? -pow(-v, 2.4f) : pow(v, 2.4f);
+    if (c == SY_CURVE_G22) return v < 0.0f ? -pow(-v, 2.2f) : pow(v, 2.2f);
+    if (c == SY_CURVE_SRGB) return v <= 0.04045f ? v / 12.92f : pow((v + 0.055f) / 1.055f, 2.4f);
+    if (c == SY_CURVE_LOGC3) return v > 0.1496582f ? (sy_exp10((v - 0.385537f) / 0.2471896f) - 0.052272f) / 5.555556f : (v - 0.092809f) / 5.367655f;
+    if (c == SY_CURVE_LOGC4) {
+        float p = 14.0f * (v - 0.0928641251f) / 0.9071358749f + 6.0f;
+        return v >= 0.0f ? (sy_exp2(p) - 64.0f) / 2231.8263091f : v * 0.1135972086f - 0.0180569961f;
+    }
+    if (c == SY_CURVE_SLOG3) return v >= 0.1673609920f ? sy_exp10((v * 1023.0f - 420.0f) / 261.5f) * 0.19f - 0.01f
+                                                        : (v * 1023.0f - 95.0f) * 0.01125f / 76.2102946929f;
+    if (c == SY_CURVE_VLOG) return v < 0.181f ? (v - 0.125f) / 5.6f : sy_exp10((v - 0.598206f) / 0.241514f) - 0.00873f;
+    if (c == SY_CURVE_LOG3G10) return v < 0.0f ? v / 15.1927f - 0.01f : (sy_exp10(v / 0.224282f) - 1.0f) / 155.975327f - 0.01f;
+    if (c == SY_CURVE_BMDFILM5) return v < 0.13388378f ? (v - 0.09246575342465753f) / 8.283605932402494f
+                                                        : exp((v - 0.5300133392291939f) / 0.08692876065491224f) - 0.005494072432257808f;
+    return v;
+}
+
+SY_FN float sy_encode(int c, float v) {
+    if (c == SY_CURVE_DI) return v > 0.00262409f ? (log2(v + 0.0075f) + 7.0f) * 0.07329248f : v * 10.44426855f;
+    if (c == SY_CURVE_ACESCCT) return v > 0.0078125f ? (log2(v) + 9.72f) / 17.52f : 10.5402377416545f * v + 0.0729055341958355f;
+    if (c == SY_CURVE_ACESCC) return v <= 0.0f ? -0.3584474886f
+        : (v < 0.000030517578125f ? (log2(0.0000152587890625f + v * 0.5f) + 9.72f) / 17.52f : (log2(v) + 9.72f) / 17.52f);
+    if (c == SY_CURVE_G24) return v < 0.0f ? -pow(-v, 0.41666667f) : pow(v, 0.41666667f);
+    if (c == SY_CURVE_G22) return v < 0.0f ? -pow(-v, 0.45454545f) : pow(v, 0.45454545f);
+    if (c == SY_CURVE_SRGB) return v <= 0.0031308f ? v * 12.92f : 1.055f * pow(v, 0.41666667f) - 0.055f;
+    if (c == SY_CURVE_LOGC3) return v > 0.010591f ? 0.2471896f * log10(5.555556f * v + 0.052272f) + 0.385537f : 5.367655f * v + 0.092809f;
+    if (c == SY_CURVE_LOGC4) return v >= -0.0180569961f ? (log2(2231.8263091f * v + 64.0f) - 6.0f) / 14.0f * 0.9071358749f + 0.0928641251f
+                                                        : (v + 0.0180569961f) / 0.1135972086f;
+    if (c == SY_CURVE_SLOG3) return v >= 0.01125f ? (420.0f + log10((v + 0.01f) / 0.19f) * 261.5f) / 1023.0f
+                                                  : (v * 76.2102946929f / 0.01125f + 95.0f) / 1023.0f;
+    if (c == SY_CURVE_VLOG) return v < 0.01f ? 5.6f * v + 0.125f : 0.241514f * log10(v + 0.00873f) + 0.598206f;
+    if (c == SY_CURVE_LOG3G10) return v + 0.01f < 0.0f ? (v + 0.01f) * 15.1927f : 0.224282f * log10((v + 0.01f) * 155.975327f + 1.0f);
+    if (c == SY_CURVE_BMDFILM5) return v < 0.005f ? 8.283605932402494f * v + 0.09246575342465753f
+                                                  : 0.08692876065491224f * log2(v + 0.005494072432257808f) * 0.69314718056f + 0.5300133392291939f;
+    return v;
+}
 
 // ---------------------------------------------------------------- noise
 
@@ -233,8 +273,8 @@ SY_FN float sy_tau(GL const SyParams* P, float d) {
 SY_FN void sy_b_ingest(SY_ARGS) {
     GL const float* s = i0 + (long)(y + q.offY) * q.strideIn + (x + q.offX) * q.compsIn;
     float a = q.compsIn == 4 ? s[3] : 1.0f;
-    sy_st4(out, q.w, x, y, F4(sy_finite(sy_decode(s[0])), sy_finite(sy_decode(s[1])),
-                              sy_finite(sy_decode(s[2])), sy_finite(a)));
+    sy_st4(out, q.w, x, y, F4(sy_finite(sy_decode(P->curve, s[0])), sy_finite(sy_decode(P->curve, s[1])),
+                              sy_finite(sy_decode(P->curve, s[2])), sy_finite(a)));
 }
 
 // Host image -> disparity-like single channel (external depth input), resampled
@@ -354,14 +394,14 @@ SY_FN void sy_b_depthdown(SY_ARGS) {
 SY_FN float sy_sourcemask(GL const SyParams* P, sy_f3 c, float z01) {
     float m = sy_smooth(P->sourceNearLimit - 0.03f, P->sourceNearLimit + 0.03f, z01 + (P->sourceNearLimit <= 0.0f ? 1.0f : 0.0f));
     if (P->ambient) return m;
-    float l = sy_max(sy_luma(c), sy_max(c.x, sy_max(c.y, c.z)) * 0.5f);
+    float l = sy_max(sy_luma(P, c), sy_max(c.x, sy_max(c.y, c.z)) * 0.5f);
     return m * sy_smooth(P->thresholdLo, P->thresholdHi, l);
 }
 SY_FN void sy_b_extract(SY_ARGS) {
     sy_f4 c = sy_ld4(i0, q.w, q.h, x, y);
     sy_f3 e = F3(sy_max(c.x, 0.0f), sy_max(c.y, 0.0f), sy_max(c.z, 0.0f));
     float m = sy_sourcemask(P, e, sy_ldz(i1, q.w, q.h, x, y, 1));
-    m = m / (1.0f + 0.25f * sy_luma(e)); // very bright sources scatter more, but not without limit
+    m = m / (1.0f + 0.25f * sy_luma(P, e)); // very bright sources scatter more, but not without limit
     sy_st4(out, q.w, x, y, F4(e.x * m, e.y * m, e.z * m, m > 0.0f ? 1.0f : 0.0f));
 }
 
@@ -433,7 +473,7 @@ SY_FN void sy_b_emitters(SY_ARGS) {
     }
     sy_f3 s = scene * P->airGain + virt * P->virtualGain;
     s = s * P->density;
-    sy_st4(out, q.w, x, y, F4(s.x, s.y, s.z, sy_luma(virt) * P->virtualGain * P->density)); // w is for the meter
+    sy_st4(out, q.w, x, y, F4(s.x, s.y, s.z, sy_luma(P, virt) * P->virtualGain * P->density)); // w is for the meter
 }
 
 // Shaft filter: breaks light up as if it had passed through foliage or a gobo
@@ -621,7 +661,7 @@ SY_FN void sy_b_dust(SY_ARGS) {
 SY_FN void sy_b_blit(SY_ARGS) {
     sy_f4 c = sy_ld4(i0, q.w, q.h, x, y);
     GL float* o = out + (long)(y + q.outY) * q.strideOut + (x + q.outX) * q.compsOut;
-    o[0] = sy_encode(c.x); o[1] = sy_encode(c.y); o[2] = sy_encode(c.z);
+    o[0] = sy_encode(P->curve, c.x); o[1] = sy_encode(P->curve, c.y); o[2] = sy_encode(P->curve, c.z);
     if (q.compsOut == 4) o[3] = c.w;
 }
 
@@ -666,9 +706,9 @@ SY_FN float sy_display(float l) { return pow(sy_sat(l), 0.41666667f); }
 // radius 0: before, after with balance 0..2; radius 1: after with balance 3..6
 SY_FN void sy_b_meter(SY_ARGS) {
     sy_f4 c = sy_ld4(i0, q.w, q.h, x, y), a = sy_ld4(i2, q.w, q.h, x, y), g = sy_ld4(i3, q.w, q.h, x, y);
-    float z01 = sy_ldz(i1, q.w, q.h, x, y, 1), tau = sy_tau(P, z01) * a.w, l = sy_luma(F3(c.x, c.y, c.z));
-    float air = sy_luma(F3(a.x, a.y, a.z)) - (q.axis ? i4[(y * q.w + x) * 4 + 3] : 0.0f);
-    float add = sy_max(air, 0.0f) * sy_veil(P, tau, a.w) + sy_luma(F3(g.x, g.y, g.z)) * sy_halogain(P, z01);
+    float z01 = sy_ldz(i1, q.w, q.h, x, y, 1), tau = sy_tau(P, z01) * a.w, l = sy_luma(P, F3(c.x, c.y, c.z));
+    float air = sy_luma(P, F3(a.x, a.y, a.z)) - (q.axis ? i4[(y * q.w + x) * 4 + 3] : 0.0f);
+    float add = sy_max(air, 0.0f) * sy_veil(P, tau, a.w) + sy_luma(P, F3(g.x, g.y, g.z)) * sy_halogain(P, z01);
     float r[4];
     for (int k = 0; k < 4; k++) {
         int i = q.radius * 4 + k - 1;
@@ -740,11 +780,11 @@ SY_FN void sy_b_composite(SY_ARGS) {
         float tau = sy_tau(P, z01) * air.w;
         sy_f3 a = F3(air.x, air.y, air.z);
         a = a * sy_veil(P, tau, air.w);
-        float l = sy_luma(a);
+        float l = sy_luma(P, a);
         if (P->airTint) a = F3(P->airR, P->airG, P->airB) * l;
         a = sy_mix3(F3(l, l, l), a, P->saturation);
         sy_f3 r = F3(sh.x, sh.y, sh.z) * air.w;
-        if (P->shaftTint && P->shaftMode != SY_SHAFT_WS_SPOT) r = F3(P->shaftR, P->shaftG, P->shaftB) * sy_luma(r);
+        if (P->shaftTint && P->shaftMode != SY_SHAFT_WS_SPOT) r = F3(P->shaftR, P->shaftG, P->shaftB) * sy_luma(P, r);
         // the halo sits in front of surfaces by the amount of haze in front of them
         sy_f3 g = F3(hal.x, hal.y, hal.z) * sy_halogain(P, z01);
         float stop = sy_stop(hal.w);
@@ -768,7 +808,7 @@ SY_FN void sy_b_composite(SY_ARGS) {
     }
     if (P->depthToAlpha) alpha = 1.0f - z01;
     GL float* o = out + (long)(y + q.outY) * q.strideOut + (x + q.outX) * q.compsOut;
-    o[0] = sy_encode(res.x); o[1] = sy_encode(res.y); o[2] = sy_encode(res.z);
+    o[0] = sy_encode(P->curve, res.x); o[1] = sy_encode(P->curve, res.y); o[2] = sy_encode(P->curve, res.z);
     if (q.compsOut == 4) o[3] = alpha;
 }
 

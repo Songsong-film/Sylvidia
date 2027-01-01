@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Sylvidia VERSION 0.1.2 LANGUAGES CXX)
+project(Sylvidia VERSION 0.1.3 LANGUAGES CXX)
 set(SY_VERSION_LABEL "${PROJECT_VERSION} Beta")   # what people see; hosts compare the numbers
 if(APPLE)
   enable_language(OBJCXX)
@@ -30,7 +30,7 @@ add_custom_command(OUTPUT ${EMBED}
   DEPENDS src/kernels/SyShared.h src/kernels/SyKernels.h src/kernels/SyKernels.ptx cmake/Embed.cmake)
 
 add_library(sylvidia_core STATIC
-  src/core/Color.cpp src/core/DepthEngine.cpp src/core/Pipeline.cpp src/core/SceneCache.cpp src/core/SceneSolve.cpp
+  src/core/Color.cpp src/core/DepthEngine.cpp src/core/DepthFill.cpp src/core/Pipeline.cpp src/core/SceneCache.cpp src/core/SceneSolve.cpp
   src/gpu/CpuBackend.cpp src/gpu/Parallel.cpp src/gpu/CudaBackend.cpp src/gpu/OpenCLBackend.cpp ${EMBED})
 target_include_directories(sylvidia_core PUBLIC src PRIVATE ${SYLVIDIA_ORT_INCLUDE})
 target_compile_definitions(sylvidia_core PUBLIC _USE_MATH_DEFINES NOMINMAX)
@@ -86,10 +86,11 @@ if(SYLVIDIA_TESTS)
   enable_testing()
   add_executable(test_solve tests/test_solve.cpp)
   add_executable(test_color tests/test_color.cpp)
+  add_executable(test_fill tests/test_fill.cpp)
   add_executable(test_pool tests/test_pool.cpp)
   add_executable(test_runtime tests/test_runtime.cpp)
   add_executable(ofxhost tests/ofxhost.cpp)
-  foreach(t test_solve test_color test_pool test_runtime ofxhost)
+  foreach(t test_solve test_color test_fill test_pool test_runtime ofxhost)
     target_link_libraries(${t} PRIVATE sylvidia_core)
   endforeach()
   target_include_directories(ofxhost PRIVATE third_party/openfx/include)
@@ -98,6 +99,7 @@ if(SYLVIDIA_TESTS)
   endif()
   add_test(NAME color COMMAND test_color)
   add_test(NAME solve COMMAND test_solve)
+  add_test(NAME fill COMMAND test_fill)
   add_test(NAME pool COMMAND test_pool)
   add_test(NAME runtime COMMAND test_runtime)
   add_test(NAME plugin COMMAND ofxhost ${BUNDLE}/Contents/${ARCH_DIR}/Sylvidia.ofx --selftest)

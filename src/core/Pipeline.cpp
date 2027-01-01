@@ -30,9 +30,9 @@ V3 unit(const V3& a) { double l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a
 
 double sstep(double a, double b, double v) { double t = std::clamp((v - a) / std::max(b - a, 1e-6), 0.0, 1.0); return t * t * (3 - 2 * t); }
 
-std::array<float, 3> tintColor(const Tint& t) {
-    if (t.mode == kColorCct) return cctColor(t.kelvin, t.tint);
-    if (t.mode == kColorRgb) return swatchColor(t.rgb[0], t.rgb[1], t.rgb[2]);
+std::array<float, 3> tintColor(const Tint& t, const ColorSpace& cs) {
+    if (t.mode == kColorCct) return cctColor(cs, t.kelvin, t.tint);
+    if (t.mode == kColorRgb) return swatchColor(cs, t.rgb[0], t.rgb[1], t.rgb[2]);
     return {1, 1, 1};
 }
 
@@ -48,7 +48,7 @@ V3 placed(const double* p, const Geometry& g) {
 // several keyframes is the maximum over them, not the sum.
 struct Emit { V3 p; double r, g, b, rad; };
 std::vector<Emit> gatherEmitters(const std::vector<CloudPoint>& pts, const std::vector<int>& starts, double lo, double hi,
-                                 int limit) {
+                                 const std::array<float, 3>& luma, int limit) {
     struct Cell { double w = 0, x = 0, y = 0, z = 0, xx = 0, r = 0, g = 0, b = 0; };
     using Key = std::tuple<int, int, int>;
     std::map<Key, Cell> best;
@@ -60,7 +60,7 @@ std::vector<Emit> gatherEmitters(const std::vector<CloudPoint>& pts, const std::
             double m = sstep(lo, hi, q.peak);
             if (m <= 0) continue;
             if (q.peak < 1e5f) m /= 1 + 0.25 * q.peak; // same compression as the extract kernel
-            double l = std::max(0.0f, q.r) * kLuma[0] + std::max(0.0f, q.g) * kLuma[1] + std::max(0.0f, q.b) * kLuma[2], w = m * l * q.area;
+            double l = std::max(0.0f, q.r) * luma[0] + std::max(0.0f, q.g) * luma[1] + std::max(0.0f, q.b) * luma[2], w = m * l * q.area;
             if (w <= 0) continue;
             Cell& c = cur[{(int)std::floor(q.x / vox), (int)std::floor(q.y / vox), (int)std::floor(q.z / vox)}];
             c.w += w; c.x += w * q.x; c.y += w * q.y; c.z += w * q.z;
@@ -91,18 +91,18 @@ std::vector<Emit> gatherEmitters(const std::vector<CloudPoint>& pts, const std::
 }
 
 // The analysed cloud is large and the answer only changes with the threshold, so keep recent ones.
-std::vector<Emit> sceneEmitters(const ScenePtr& sc, double lo, double hi, int limit) {
-    struct Item { std::weak_ptr<const Scene> sc; double lo, hi; std::vector<Emit> e; };
+std::vector<Emit> sceneEmitters(const ScenePtr& sc, double lo, double hi, const std::array<float, 3>& luma, int limit) {
+    struct Item { std::weak_ptr<const Scene> sc; double lo, hi; float l; std::vector<Emit> e; };
     static std::mutex m;
     static auto* cache = new std::vector<Item>;
     {
         std::lock_guard<std::mutex> l(m);
-        for (auto& i : *cache) if (i.sc.lock() == sc && i.lo == lo && i.hi == hi) return i.e;
+        for (auto& i : *cache) if (i.sc.lock() == sc && i.lo == lo && i.hi == hi && i.l == luma[0]) return i.e;
     }
-    auto e = gatherEmitters(sc->cloud, sc->cloudStart, lo, hi, limit);
+    auto e = gatherEmitters(sc->cloud, sc->cloudStart, lo, hi, luma, limit);
     std::lock_guard<std::mutex> l(m);
     if (cache->size() >= 8) cache->erase(cache->begin());
-    cache->push_back({sc, lo, hi, e});
+    cache->push_back({sc, lo, hi, luma[0], e});
     return e;
 }
 
@@ -148,6 +148,8 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     wx1 = std::max({wx1, src.x1, dst.x1}); wy1 = std::max({wy1, src.y1, dst.y1});
     wx2 = std::min({wx2, src.x2, dst.x2}); wy2 = std::min({wy2, src.y2, dst.y2});
     if (wx2 <= wx1 || wy2 <= wy1) return;
+    const ColorSpace& cs = colorSpace(s.colorSpace);
+    const auto luma = lumaWeights(cs);
     const double aspect = (double)W / H * pixelAspect;
     const bool ws = s.space == kWorldSpace;
     Geometry g;
@@ -157,7 +159,8 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     const Pose cam = ws ? shot.pose : Pose{};
 
     SyParams p{};
-    p.width = W; p.height = H; p.aspect = (float)aspect;
+    p.width = W; p.height = H; p.aspect = (float)aspect; p.curve = cs.curve;
+    p.lumaR = luma[0]; p.lumaG = luma[1]; p.lumaB = luma[2];
     p.tanX = (float)g.tx; p.tanY = (float)g.ty; p.zNear = (float)g.zn;
     for (int r = 0; r < 3; r++) { for (int c = 0; c < 3; c++) p.c2w[r * 4 + c] = (float)cam.R[r * 3 + c]; p.c2w[r * 4 + 3] = (float)cam.t[r]; }
     p.nearLimit = (float)s.nearLimit; p.farLimit = (float)std::max(s.farLimit, s.nearLimit + 0.001); p.nearFade = (float)std::clamp(s.nearFade, 0.05, 20.0);
@@ -169,7 +172,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     p.density = (float)(s.density * 1.4); p.extinction = (float)s.extinction; p.depthResponse = (float)std::clamp(s.depthResponse, 0.05, 8.0);
     p.airGain = (float)s.airLum; p.haloGain = (float)(s.haloLum); p.virtualGain = 1; p.saturation = (float)s.saturation;
     p.airTint = s.airTint.mode != kColorScene;
-    auto at = tintColor(s.airTint);
+    auto at = tintColor(s.airTint, cs);
     p.airR = at[0]; p.airG = at[1]; p.airB = at[2];
     p.phase = ws ? s.phase : 0;
     p.screenAirlight = !ws || p.ambient;
@@ -215,7 +218,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     p.coneCosOuter = (float)std::cos(s.cone * 0.5 * kDeg);
     p.coneCosInner = (float)std::cos(s.cone * 0.5 * (1 - std::clamp(s.coneSoft, 0.01, 1.0)) * kDeg);
     p.shaftTint = s.shaftTint.mode != kColorScene;
-    auto st = tintColor(s.shaftTint);
+    auto st = tintColor(s.shaftTint, cs);
     p.shaftR = st[0]; p.shaftG = st[1]; p.shaftB = st[2];
     p.breakup = (float)s.breakup; p.breakupScale = (float)(2.5 / std::max(s.breakupScale, 0.01)); p.breakupSoft = (float)std::max(s.breakupSoft, 0.02);
     p.breakupPhase = (float)(s.breakupSpeed * t);
@@ -266,11 +269,11 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
         p.virtualIndex = p.emitterCount;
         if (s.virtualLum > 0) {
             V3 c = toCamera(cam, virtW);
-            auto col = tintColor(s.virtualTint);
+            auto col = tintColor(s.virtualTint, cs);
             if (s.virtualTint.mode == kColorScene && p.virtualIndex > 0) { // follow the scene's own light
                 double r = 0, gg = 0, b = 0;
                 for (int i = 0; i < p.virtualIndex; i++) { r += p.emitters[i].r; gg += p.emitters[i].g; b += p.emitters[i].b; }
-                double y = std::max(1e-9, r * kLuma[0] + gg * kLuma[1] + b * kLuma[2]);
+                double y = std::max(1e-9, r * luma[0] + gg * luma[1] + b * luma[2]);
                 col = {(float)(r / y), (float)(gg / y), (float)(b / y)};
             }
             double k = s.virtualLum * 0.004;
@@ -282,7 +285,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     // In all other cases the parameters are complete here and go to the GPU once.
     const bool lit3d = needScatter && ws && !p.ambient, ownSources = lit3d && !shot.scene;
     if (needScatter && !ownSources)
-        addEmitters(lit3d ? sceneEmitters(shot.scene, p.thresholdLo, p.thresholdHi, SY_MAX_EMITTERS - 2) : std::vector<Emit>{});
+        addEmitters(lit3d ? sceneEmitters(shot.scene, p.thresholdLo, p.thresholdHi, luma, SY_MAX_EMITTERS - 2) : std::vector<Emit>{});
     gpu.setParams(p);
 
     std::shared_ptr<const DepthMap> dm = ext ? nullptr : shot.depth;
@@ -409,7 +412,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
         halo = diffuse(0.004 * std::pow(20.0, 1 - std::clamp(s.haloFalloff, 0.0, 1.0)), 1.0f);
 
         // ---- airlight
-        if (ownSources) { addEmitters(gatherEmitters(live, {0, (int)live.size()}, 1, 2, SY_MAX_EMITTERS - 2)); gpu.setParams(p); }
+        if (ownSources) { addEmitters(gatherEmitters(live, {0, (int)live.size()}, 1, 2, luma, SY_MAX_EMITTERS - 2)); gpu.setParams(p); }
 
         BufferPtr veil, points;
         if (p.screenAirlight) veil = diffuse(0.05 * std::pow(12.0, 1 - std::clamp(s.airFalloff, 0.0, 1.0)), (float)(s.airLum * (p.ambient ? 0.5 : 0.3)));

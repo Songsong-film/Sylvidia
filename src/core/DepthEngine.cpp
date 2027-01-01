@@ -1,6 +1,7 @@
 #include "DepthEngine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -52,6 +53,13 @@ static void preloadCuda(const fs::path& dir) {
     for (const char* n : names) if (fs::exists(dir / n, ec)) libOpen((dir / n).u8string());
 }
 
+#ifdef _WIN32
+// The part of dml_provider_factory.h that is needed to ask for the fastest GPU; the header itself wants
+// the Direct3D 12 and DirectML headers.
+struct DmlOptions { int preference; uint32_t filter; };     // 1: high performance, 1: GPUs
+struct DmlApi { void* other[5]; OrtStatus*(ORT_API_CALL* append)(OrtSessionOptions*, DmlOptions*); };
+#endif
+
 struct DepthEngine::Impl {
     std::mutex m;
     bool tried = false;
@@ -60,6 +68,7 @@ struct DepthEngine::Impl {
     void* lib = nullptr;
     OrtEnv* env = nullptr;
     std::string model;
+    double loading = 0;                 // seconds spent on preparing sessions
     int skip = 0;                       // providers that already failed
     struct Session { int w, h; OrtSession* s; std::string prov; };
     std::vector<Session> sessions;
@@ -101,6 +110,7 @@ struct DepthEngine::Impl {
     OrtSession* session(int w, int h) {
         for (auto& s : sessions) if (s.w == w && s.h == h) { prov = s.prov; return s.s; }
         while (sessions.size() >= 2) { ort->ReleaseSession(sessions.front().s); sessions.erase(sessions.begin()); }
+        const auto began = std::chrono::steady_clock::now();
         const char* force = std::getenv("SYLVIDIA_DEPTH_DEVICE");
         for (int k = std::max(skip, force && !std::strcmp(force, "cpu") ? 2 : 0); k < 3; k++) {
             OrtSessionOptions* o = nullptr;
@@ -110,7 +120,7 @@ struct DepthEngine::Impl {
             check(ort->AddFreeDimensionOverrideByName(o, "height", h));
             check(ort->AddFreeDimensionOverrideByName(o, "width", w));
             check(ort->SetSessionGraphOptimizationLevel(o, ORT_ENABLE_ALL));
-            check(ort->SetIntraOpNumThreads(o, std::max(1, (int)std::thread::hardware_concurrency() / 2)));
+            check(ort->SetIntraOpNumThreads(o, 0)); // one per physical core
             std::string name = "CPU";
             OrtStatus* st = nullptr;
             if (k == 0) {
@@ -133,16 +143,25 @@ struct DepthEngine::Impl {
 #endif
             } else if (k == 1) {
 #if defined(__APPLE__)
-                const char* key[] = {"ModelFormat", "MLComputeUnits", "RequireStaticInputShapes"};
-                const char* val[] = {"MLProgram", "ALL", "1"};
-                st = ort->SessionOptionsAppendExecutionProvider(o, "CoreML", key, val, 3);
+                // Compiling the network for the Mac takes a while, so the result is kept
+                std::error_code ec;
+                const std::string kept = (fs::path(SceneCache::root()) / ("coreml-" + std::to_string(ORT_API_VERSION) + "-" + std::to_string(fs::file_size(model, ec)))).string();
+                fs::create_directories(kept, ec);
+                const char* key[] = {"ModelFormat", "MLComputeUnits", "RequireStaticInputShapes", "ModelCacheDirectory"};
+                const char* val[] = {"MLProgram", "ALL", "1", kept.c_str()};
+                st = ort->SessionOptionsAppendExecutionProvider(o, "CoreML", key, val, ec ? 3 : 4);
                 name = "CoreML";
 #elif defined(_WIN32)
                 auto dml = (OrtStatus * (ORT_API_CALL*)(OrtSessionOptions*, int)) libSym(lib, "OrtSessionOptionsAppendExecutionProvider_DML");
-                if (!dml) continue;
+                if (!dml) { err = "ONNX Runtime comes without DirectML"; continue; }
                 check(ort->DisableMemPattern(o));
                 check(ort->SetSessionExecutionMode(o, ORT_SEQUENTIAL));
-                st = dml(o, 0);
+                // Device 0 is the one that drives the display: on many laptops the slow one of two
+                const DmlApi* api = nullptr;
+                DmlOptions fastest{1, 1};
+                st = ort->GetExecutionProviderApi("DML", ORT_API_VERSION, (const void**)&api);
+                if (!st) st = api->append(o, &fastest);
+                if (st) { ort->ReleaseStatus(st); st = dml(o, 0); }
                 name = "DirectML";
 #else
                 continue;
@@ -166,6 +185,7 @@ struct DepthEngine::Impl {
             }
             sessions.push_back({w, h, s, name});
             prov = name;
+            loading += std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
             return s;
         }
         throw std::runtime_error("Depth network: no execution provider");
@@ -222,6 +242,19 @@ DepthEngine& DepthEngine::get() { static auto* e = new DepthEngine; return *e; }
 bool DepthEngine::available() { std::lock_guard<std::mutex> l(p_->m); return p_->load(); }
 std::string DepthEngine::error() { std::lock_guard<std::mutex> l(p_->m); return p_->err; }
 std::string DepthEngine::provider() { std::lock_guard<std::mutex> l(p_->m); return p_->prov; }
+double DepthEngine::loading() { std::lock_guard<std::mutex> l(p_->m); return p_->loading; }
+std::string DepthEngine::slowReason() {
+    std::lock_guard<std::mutex> l(p_->m);
+    if (p_->prov != "CPU") return "";
+    const char* force = std::getenv("SYLVIDIA_DEPTH_DEVICE");
+    if (force && !std::strcmp(force, "cpu")) return "set by SYLVIDIA_DEPTH_DEVICE";
+    if (!p_->err.empty()) return p_->err;
+#ifdef __linux__
+    return "CUDA files not installed, see the manual";
+#else
+    return "";
+#endif
+}
 void DepthEngine::unload() {
     std::lock_guard<std::mutex> l(p_->m);
     CudaContextKeeper keep;
@@ -266,12 +299,13 @@ static void boxBlur(std::vector<float>& v, int w, int h, int r) {
     for (int x = 0; x < w; x++) run(&o[x], &v[x], h, w);
 }
 
-DepthMap DepthEngine::estimate(const float* rgba, int w, int h, int level) {
+DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
     std::lock_guard<std::mutex> l(p_->m);
     CudaContextKeeper keep;
     if (!p_->load()) throw std::runtime_error("Depth network: " + p_->err);
-    // Linear light -> something that looks like an sRGB photograph, which is what the
+    // Linear working space -> something that looks like an sRGB photograph, which is what the
     // network was trained on. Dark scenes are lifted, highlights rolled off.
+    Mat3 m = toRec709(cs);
     double lg = 0;
     size_t n = (size_t)w * h;
     for (size_t i = 0; i < n; i++) lg += std::log(1e-4 + std::clamp(0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] + 0.0722 * rgba[i * 4 + 2], 0.0, 4.0));
@@ -282,7 +316,7 @@ DepthMap DepthEngine::estimate(const float* rgba, int w, int h, int level) {
         for (int y = a; y < b; y++) for (int x = 0; x < w; x++) {
             const float* s = rgba + ((size_t)y * w + x) * 4;
             for (int c = 0; c < 3; c++) {
-                double v = std::max(0.0, (double)(gain * s[c]));
+                double v = std::max(0.0, gain * (m[c * 3] * s[0] + m[c * 3 + 1] * s[1] + m[c * 3 + 2] * s[2]));
                 if (v > 0.7) v = 0.7 + 0.3 * (1 - std::exp(-(v - 0.7) / 0.3));
                 v = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
                 disp[((size_t)y * w + x) * 3 + c] = (float)v;

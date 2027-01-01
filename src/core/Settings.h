@@ -1,6 +1,8 @@
 #pragma once
 #include <string>
 
+#include "Color.h"
+
 namespace sy {
 
 enum DepthSource { kDepthLive = 0, kDepthStable, kDepthExternal, kDepthOff };
@@ -17,6 +19,7 @@ struct Tint {
 
 // Everything the artist can set, as plain values at one frame.
 struct Settings {
+    int colorSpace = kRec709;
     int space = kWorldSpace;
     int view = kViewFinal;
     int insetView = -1;             // ViewMode or -1

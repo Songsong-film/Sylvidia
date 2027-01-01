@@ -1,4 +1,4 @@
-# Sylvidia 0.1.2 Beta 사용 설명서
+# Sylvidia 0.1.3 Beta 사용 설명서
 
 DaVinci Resolve에서 장면 안에 헤이즈, 빛줄기, 가상 조명, 먼지를 놓는 OpenFX 플러그인입니다.
 
@@ -45,12 +45,12 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 플러그인은 Windows의 `C:\Program Files\Common Files\OFX\Plugins`, macOS의 `/Library/OFX/Plugins`, Linux의 `/usr/OFX/Plugins`에 설치됩니다.
 
-버전은 파라미터 맨 아래 **More (version 0.1.2 Beta)** 그룹의 이름에서 확인합니다.
+버전은 파라미터 맨 아래 **More (version 0.1.3 Beta)** 그룹의 이름에서 확인합니다.
 
 ## 2. 처음 써 보기
 
 1. Color 페이지에서 노드를 하나 추가하고 Effects 목록에서 **Sylvidia**를 끌어다 놓습니다.
-2. 그 노드에 **Rec.709 (Gamma 2.4)** 영상이 들어오는지 확인합니다. 로그 영상이라면 Rec.709로 변환한 노드 뒤에 둡니다.
+2. **Color Space**를 그 노드에 들어오는 영상의 색공간으로 맞춥니다. 기본값은 Rec.709 Gamma 2.4입니다. 로그 영상이 그대로 들어온다면 반드시 바꿔야 합니다. 이 설정이 틀리면 광원 선택과 밝기가 모두 어긋납니다.
 3. **Analyze Scene**을 누르고 끝날 때까지 기다립니다. 진행 창에서 취소할 수 있습니다.
 4. **Display**를 `Light Sources`로 바꿉니다. 창문이나 전등만 남을 때까지 **Light Source Threshold**를 조절합니다. 밝은 광원이 없는 장면이면 **Motivation**을 `Ambient`로 둡니다.
 5. **Display**를 `Final`로 되돌리고 **Density**와 **Airlight Luminance**로 헤이즈의 양을 잡습니다. 처음에는 영상의 밝기를 바꾸지 않으므로, 광원이 적은 장면에서는 변화가 작습니다.
@@ -64,11 +64,11 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 ## 3. 장면 분석
 
-**Analyze Scene**은 클립의 모든 프레임에서 깊이를 추정하고, 화면 속 점들을 추적해 카메라 경로와 3D 위치를 구합니다. 이 결과로 깊이의 깜박임을 줄이고 빛을 장면에 고정합니다.
+**Analyze Scene**은 클립의 모든 프레임에서 깊이를 구하고, 화면 속 점들을 추적해 카메라 경로와 3D 위치를 구합니다. 이 결과로 깊이의 깜박임을 줄이고 빛을 장면에 고정합니다.
 
 다시 분석해야 하는 경우는 다음과 같습니다.
 
-- **Depth Detail**, **Camera Motion**, **Frames**, **Lens FOV**, **Far/Near Ratio**를 바꿨을 때
+- **Color Space**, **Depth Detail**, **Camera Motion**, **Frames**, **Lens FOV**, **Far/Near Ratio**를 바꿨을 때
 - 앞 노드에서 영상을 크게 바꿨거나 클립을 교체했을 때
 - 분석한 범위 밖의 프레임을 쓸 때
 
@@ -78,15 +78,15 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 분석이 끝나면 **Status**에 이런 줄이 나옵니다.
 
-`Frames 0-23, FOV 50, track error 0.03%, 313k points, CPU`
+`Frames 0-23 in 4 s, FOV 50, track error 0.03%, 313k points, depth on CoreML`
 
 | 표시 | 뜻 |
 |---|---|
-| `Frames` | 분석한 프레임 범위 |
+| `Frames` | 분석한 프레임 범위와 걸린 시간 |
 | `FOV` | 사용한 수평 화각(도) |
 | `track error` | 추적한 점의 오차. 화면 폭에 대한 비율이며 작을수록 좋습니다. |
 | `points` | 포인트 클라우드의 점 개수 |
-| 마지막 항목 | 깊이 추정을 실행한 장치. `CUDA`, `DirectML`, `CoreML`, `CPU` 중 하나입니다. **효과를 렌더하는 GPU와는 별개입니다.** |
+| 마지막 항목 | 깊이 추정을 실행한 장치. `CUDA`, `DirectML`, `CoreML`, `CPU` 중 하나입니다. `CPU`이면 몇 배 느리며, 알 수 있는 경우 이유가 괄호 안에 나옵니다. **효과를 렌더하는 GPU와는 별개입니다.** |
 
 ### 분석이 잘 되는 장면
 
@@ -122,13 +122,16 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
+| **Color Space** | Rec.709 Gamma 2.4 | 선택 | 노드에 들어오는 영상의 색공간입니다. 산란은 이 설정으로 영상을 scene linear로 바꿔 계산하고 같은 색공간으로 되돌립니다. 분석한 뒤에 바꾸면 광원 밝기를 어림해서 보여 주므로 다시 분석하세요. |
 | **Scatter Space** | World Space (3D) | 선택 | `World Space (3D)`는 빛과 공기를 장면에 고정합니다. `Screen Space (2D)`는 화면 기준이며 분석 없이도 쓸 수 있습니다. |
 | **Display** | Final | 선택 | 노드가 내보내는 화면입니다. [화면 종류](#4-화면-종류)를 보세요. |
 | **Inset View** | Off | 선택 | 오른쪽 아래에 작은 화면을 하나 더 띄웁니다. **출력에도 그대로 찍히니 최종 렌더 전에 끕니다.** |
 | **Quality** | Standard (1/2) | 선택 | 산란을 계산하는 해상도입니다. 경계는 항상 원본 해상도의 깊이를 따릅니다. |
 | **Mix** | 1 | 0 ~ 1 | 원본과 섞는 비율입니다. 0이면 원본 그대로입니다. |
 
-색공간은 **Rec.709 (Gamma 2.4)** 로 고정되어 있습니다. 산란은 영상을 scene linear로 바꿔 계산하고 다시 Rec.709로 되돌립니다.
+지원하는 색공간은 DaVinci WG/Intermediate, ACEScct, ACEScc, ACEScg, Rec.709(Gamma 2.4, 2.2, Linear), sRGB, Rec.2020 Gamma 2.4, ARRI LogC3(EI 800)과 LogC4, Sony S-Log3, Panasonic V-Log, RED Log3G10, Blackmagic Film Gen 5입니다.
+
+0.1.1까지의 프로젝트를 열면 Color Space는 저장된 값과 관계없이 Rec.709 Gamma 2.4가 됩니다. 로그 영상에 쓰던 노드라면 다시 골라 주세요.
 
 ### Scene Analysis
 
@@ -348,7 +351,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | Effects 목록에 Sylvidia가 없음 | Resolve를 다시 시작합니다. 그래도 없으면 [설치 폴더](#1-설치)에 `Sylvidia.ofx.bundle`이 있는지 보고, 없으면 다시 설치합니다. |
 | 효과가 전혀 보이지 않음 | `Light Sources` 화면이 검으면 Threshold를 낮추거나 `Ambient`로 바꿉니다. Mix와 Density가 0이 아닌지 봅니다. 광원이 작거나 어두우면 Airlight Luminance나 Density를 올립니다. |
 | 헤이즈를 올리면 앞쪽 물체가 어두워짐 | Hold Exposure가 평균 밝기를 맞추는 중입니다. 헤이즈만큼 화면이 밝아지게 하려면 Hold Exposure를 낮춥니다. |
-| 화면 전체가 하얗게 뜸 | 노드에 Rec.709 영상이 들어오는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
+| 화면 전체가 하얗게 뜸 | Color Space가 들어오는 영상과 맞는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
 | `Haze / Smoke`로 바꾸자 너무 밝음 | Airlight Luminance를 0.2 정도로 낮춥니다. 빛줄기나 가상 조명이 밝으면 Volumetric Light와 Virtual Light의 Luminance도 각각 낮춥니다. |
 | 헤이즈가 깜박임 | Analyze Scene을 했는지, Depth Source가 `Stable`인지, 분석 범위 안인지 봅니다. 그래도 남으면 Deflicker Strength를 올립니다. |
 | 물체 가장자리에 띠가 보임 | Edge Refinement, Contract / Expand를 조절하거나 Depth Detail을 올려 다시 분석합니다. |
@@ -356,7 +359,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | 빛이 장면에서 미끄러짐 | `Point Cloud` 화면에서 장면이 겹쳐 보이는지 확인합니다. Lens FOV를 직접 넣고 다시 분석하거나 `Screen Space (2D)`를 씁니다. |
 | 광원이 카메라와 따로 움직임 | 3D 헤이즈는 고정된 광원을 가정합니다. `Screen Space (2D)`를 씁니다. |
 | 가상 조명의 색이 바뀌지 않음 | Airlight Color가 `Use Scene`인지 봅니다. 다른 값이면 가상 조명도 그 색이 됩니다. |
-| 분석이 매우 느림 | Status 끝이 `CPU`이면 깊이 추정이 GPU 없이 실행된 것입니다. GPU 메모리가 부족했다면 다른 프로그램을 닫고 **Release Depth Model**을 누른 뒤 다시 분석합니다. Depth Detail을 `Fast`로 낮춥니다. NVIDIA에서는 [추가 라이브러리](../README.md#동작-방식)로 CUDA를 쓰게 할 수 있습니다. |
+| 분석이 매우 느림 | Status 끝이 `depth on CPU`이면 깊이 추정이 GPU 없이 실행된 것이고, 이유가 괄호 안에 나옵니다. 장면이 자주 바뀌거나 움직임이 큰 클립은 네트워크를 더 자주 실행하므로 오래 걸립니다. GPU 메모리가 부족했다면 다른 프로그램을 닫고 **Release Depth Model**을 누른 뒤 다시 분석합니다. Depth Detail을 `Fast`로 낮춥니다. NVIDIA에서는 [추가 라이브러리](../README.md#동작-방식)로 CUDA를 쓰게 할 수 있습니다. |
 | `Every frame was the same picture` | 정지 화면이거나 Resolve가 다른 시간의 프레임을 주지 않은 것입니다. 움직이는 클립에서 나오면 알려 주세요. |
 | `Analysis stopped: the host did not deliver frame …` | Resolve가 그 프레임을 주지 못했습니다. `Custom Range`로 범위를 줄여 다시 분석합니다. |
 

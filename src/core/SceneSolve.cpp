@@ -741,17 +741,22 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
             std::vector<P> pts;
             for (auto& q : s.samples[f]) {
                 float d = sc.frames[f].a * q.d + sc.frames[f].b, target = (float)((q.inv - 1) / (br - 1));
-                pts.push_back({q.x, q.y, d, std::clamp(target - d, -1.0f, 1.0f)});
+                pts.push_back({q.x, q.y, d, target - d});
             }
+            // The bend may only repair small errors of the network. Points that ask for more are on
+            // things that move by themselves, where the solved position means nothing.
+            const float soft = 0.05f, most = 0.1f;
             float* g = &sc.warp[(size_t)f * Scene::kGrid];
             for (int z = 0; z < Scene::kGz; z++) for (int y = 0; y < Scene::kGy; y++) for (int x = 0; x < Scene::kGx; x++) {
                 float sum = 0, ws = 0.35f;      // no correction where there is no evidence
                 for (auto& q : pts) {
                     float dx = q.x * (Scene::kGx - 1) - x, dy = q.y * (Scene::kGy - 1) - y, dz = (q.d - z / (Scene::kGz - 1.0f)) / 0.12f;
                     float w = std::exp(-0.5f * (dx * dx + dy * dy) / 1.2f - 0.5f * dz * dz);
+                    const float e = q.e / soft;
+                    w /= (1 + e * e) * (1 + e * e);
                     sum += w * q.e; ws += w;
                 }
-                *g++ = sum / ws;
+                *g++ = std::clamp(sum / ws, -most, most);
             }
         }
     });
