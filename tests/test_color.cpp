@@ -33,7 +33,7 @@ int main() {
     }
     // the averages of the haze texture stay near one, so strength does not change exposure
     SyParams p{};
-    p.texStrength = 0.6f; p.texPivot = 0.5f; p.texScale = 7; p.texTurbulence = 0.3f; p.texFilament = 0.2f; p.texVorticity = 0.4f;
+    p.texStrength = 0.6f; p.texPivot = 0.5f; p.texScale = 7; p.texTurbulence = 0.3f; p.texFilament = 0.2f; p.texVorticity = 0.4f; p.texCos = p.vortexCos = 1;
     double s = 0;
     for (int i = 0; i < 20000; i++) s += sy_air(&p, F3((i % 100) * 0.031f, (i / 100) * 0.027f, i * 0.0001f));
     expect(std::fabs(s / 20000 - 1) < 0.2, "texture mean", s / 20000, 1);

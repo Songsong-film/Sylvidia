@@ -1,4 +1,4 @@
-# Sylvidia 0.1.0 Beta 사용 설명서
+# Sylvidia 0.1.1 Beta 사용 설명서
 
 DaVinci Resolve에서 장면 안에 헤이즈, 빛줄기, 가상 조명, 먼지를 놓는 OpenFX 플러그인입니다.
 
@@ -37,7 +37,7 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 
 **지울 때**는 같은 폴더에서 `Sylvidia.ofx.bundle`을 삭제합니다. 분석 결과는 [캐시 폴더](#캐시-폴더)에 따로 있습니다.
 
-버전은 파라미터 맨 아래 **More (version 0.1.0 Beta)** 그룹의 이름에서 확인합니다.
+버전은 파라미터 맨 아래 **More (version 0.1.1 Beta)** 그룹의 이름에서 확인합니다.
 
 ## 2. 처음 써 보기
 
@@ -283,7 +283,7 @@ sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Release Depth Model** | - | 버튼 | 깊이 추정 모델이 쓰던 메모리를 비웁니다. 필요하면 다시 불러옵니다. |
+| **Release Depth Model** | - | 버튼 | 깊이 추정 모델이 쓰던 메모리를 비웁니다. 필요하면 다시 불러옵니다. 메모리 부족 등으로 깊이 추정이 CPU로 넘어간 뒤라면 다음 추정 때 GPU를 다시 시도합니다. |
 
 ## 6. 상황별 설정
 
@@ -347,7 +347,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | 빛이 장면에서 미끄러짐 | `Point Cloud` 화면에서 장면이 겹쳐 보이는지 확인합니다. Lens FOV를 직접 넣고 다시 분석하거나 `Screen Space (2D)`를 씁니다. |
 | 광원이 카메라와 따로 움직임 | 3D 헤이즈는 고정된 광원을 가정합니다. `Screen Space (2D)`를 씁니다. |
 | 가상 조명의 색이 바뀌지 않음 | Airlight Color가 `Use Scene`인지 봅니다. 다른 값이면 가상 조명도 그 색이 됩니다. |
-| 분석이 매우 느림 | Status 끝이 `CPU`이면 깊이 추정이 GPU 없이 실행된 것입니다. Depth Detail을 `Fast`로 낮춥니다. NVIDIA에서는 [추가 라이브러리](../README.md#동작-방식)로 CUDA를 쓰게 할 수 있습니다. |
+| 분석이 매우 느림 | Status 끝이 `CPU`이면 깊이 추정이 GPU 없이 실행된 것입니다. GPU 메모리가 부족했다면 다른 프로그램을 닫고 **Release Depth Model**을 누른 뒤 다시 분석합니다. Depth Detail을 `Fast`로 낮춥니다. NVIDIA에서는 [추가 라이브러리](../README.md#동작-방식)로 CUDA를 쓰게 할 수 있습니다. |
 | `Every frame was the same picture` | 정지 화면이거나 Resolve가 다른 시간의 프레임을 주지 않은 것입니다. 움직이는 클립에서 나오면 알려 주세요. |
 | `Analysis stopped: the host did not deliver frame …` | Resolve가 그 프레임을 주지 못했습니다. `Custom Range`로 범위를 줄여 다시 분석합니다. |
 

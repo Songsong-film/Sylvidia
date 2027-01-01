@@ -5,7 +5,7 @@
 //  3. frame by frame, the camera pose is found by robust reprojection of the
 //     landmarks, and then the frame's scale/shift is fitted to the landmarks.
 //     This is also what removes depth flicker over the whole clip
-//  4. landmark depths and poses are refined in alternation
+//  4. landmarks and poses are refined together by sliding-window bundle adjustment
 //  5. field of view and depth range are picked by the lowest reprojection error
 #include "Scene.h"
 
@@ -237,7 +237,9 @@ void SceneBuilder::addFrame(const std::vector<float>& gray, int w, int h, const 
         });
         for (size_t i = 0; i < live_.size(); i++) if (good[i]) { tracks_[live_[i]].obs.push_back(found[i]); next.push_back(live_[i]); }
     }
-    for (int i : live_) if (std::find(next.begin(), next.end(), i) == next.end()) std::vector<float>().swap(tracks_[i].patch);
+    std::vector<char> kept(tracks_.size(), 0);
+    for (int i : next) kept[i] = 1;
+    for (int i : live_) if (!kept[i]) std::vector<float>().swap(tracks_[i].patch);
     live_.swap(next);
 
     // top up with new corners where coverage is thin
@@ -307,7 +309,7 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
     std::vector<Mark> mark(tracks_.size());
     std::vector<std::vector<int>> vis(m);
     for (size_t t = 0; t < tracks_.size(); t++)
-        for (int i = 0; i < m; i++) if (fr[i] >= tracks_[t].start && fr[i] < tracks_[t].start + (int)tracks_[t].obs.size()) vis[i].push_back((int)t);
+        for (int i = (tracks_[t].start + step - 1) / step; i < m && fr[i] < tracks_[t].start + (int)tracks_[t].obs.size(); i++) vis[i].push_back((int)t);
     auto ob = [&](int t, int i) -> const Obs& { return tracks_[t].obs[fr[i] - tracks_[t].start]; };
     auto place = [&](Mark& a) {
         Vec3 c{a.ray[0] / a.inv, a.ray[1] / a.inv, 1 / a.inv};
@@ -468,73 +470,97 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
                 return true;
             };
             double scale = 0.002, lambda = 1e-4;
+            // Points are independent of each other, so they are worked on in parallel. The number of
+            // parts is fixed: sums come out the same whatever the number of cores.
+            const int parts = (int)std::clamp<size_t>(pts.size() / 64, 1, 8);
+            auto part = [&](int k) { return pts.size() * k / parts; };
             auto evaluate = [&] {
-                double s = 0;
-                Obv o;
-                for (int t : pts) {
-                    for (int i : seen[t]) if (i >= lo && i < hi) s += linear(t, i, o) ? scale * scale * std::log1p(o.e * o.e / (scale * scale)) : 1e-3;
-                    const Mark& a = mark[t];
-                    double z = toCamera(S.pose[a.frame], a.X)[2], r = (a.prior - 1 / std::max(z, 0.02)) / a.prior;
-                    s += kPrior * kLoose * std::log1p(r * r / kLoose);
-                }
-                return s;
+                double sums[8] = {};
+                parallelFor(parts, [&](int k) {
+                    double s = 0;
+                    Obv o;
+                    for (size_t n = part(k); n < part(k + 1); n++) {
+                        const int t = pts[n];
+                        for (int i : seen[t]) if (i >= lo && i < hi) s += linear(t, i, o) ? scale * scale * std::log1p(o.e * o.e / (scale * scale)) : 1e-3;
+                        const Mark& a = mark[t];
+                        double z = toCamera(S.pose[a.frame], a.X)[2], r = (a.prior - 1 / std::max(z, 0.02)) / a.prior;
+                        s += kPrior * kLoose * std::log1p(r * r / kLoose);
+                    }
+                    sums[k] = s;
+                });
+                return std::accumulate(sums, sums + parts, 0.0);
             };
+            struct Elim { std::array<double, 9> Vi; std::array<double, 3> b; std::vector<std::pair<int, std::array<double, 18>>> W; };
+            struct Normal { std::vector<double> H, g, errs; };
+            std::vector<Normal> sum(parts);
+            std::vector<Elim> el(pts.size());
             double current = -1;
             for (int it = 0; it < iterations; it++) {
-                std::vector<double> H((size_t)D * D, 0.0), g(D, 0.0), errs;
-                struct Elim { std::array<double, 9> Vi; std::array<double, 3> b; std::vector<std::pair<int, std::array<double, 18>>> W; };
-                std::vector<Elim> el(pts.size());
-                for (size_t n = 0; n < pts.size(); n++) {
-                    int t = pts[n];
-                    Elim& E = el[n];
-                    double V[9] = {}, bp[3] = {};
-                    for (int i : seen[t]) {
-                        if (i < lo || i >= hi) continue;
-                        Obv o;
-                        if (!linear(t, i, o)) continue;
-                        errs.push_back(o.e);
-                        double w = 1 / (1 + (o.e / scale) * (o.e / scale));
-                        for (int a = 0; a < 3; a++) {
-                            bp[a] += w * (o.pu[a] * o.ru + o.pv[a] * o.rv);
-                            for (int b2 = 0; b2 < 3; b2++) V[a * 3 + b2] += w * (o.pu[a] * o.pu[b2] + o.pv[a] * o.pv[b2]);
+                parallelFor(parts, [&](int k) {
+                    auto &H = sum[k].H, &g = sum[k].g, &errs = sum[k].errs;
+                    H.assign((size_t)D * D, 0.0); g.assign(D, 0.0); errs.clear();
+                    for (size_t n = part(k); n < part(k + 1); n++) {
+                        int t = pts[n];
+                        Elim& E = el[n];
+                        E.W.clear();
+                        double V[9] = {}, bp[3] = {};
+                        for (int i : seen[t]) {
+                            if (i < lo || i >= hi) continue;
+                            Obv o;
+                            if (!linear(t, i, o)) continue;
+                            errs.push_back(o.e);
+                            double w = 1 / (1 + (o.e / scale) * (o.e / scale));
+                            for (int a = 0; a < 3; a++) {
+                                bp[a] += w * (o.pu[a] * o.ru + o.pv[a] * o.rv);
+                                for (int b2 = 0; b2 < 3; b2++) V[a * 3 + b2] += w * (o.pu[a] * o.pu[b2] + o.pv[a] * o.pv[b2]);
+                            }
+                            if (o.cam < 0) continue;
+                            double* Hc = &H[(size_t)(o.cam * 6) * D + o.cam * 6];
+                            std::array<double, 18> W;  // 3 x 6, transposed
+                            for (int a = 0; a < 6; a++) {
+                                g[o.cam * 6 + a] += w * (o.ju[a] * o.ru + o.jv[a] * o.rv);
+                                for (int b2 = 0; b2 < 6; b2++) Hc[a * D + b2] += w * (o.ju[a] * o.ju[b2] + o.jv[a] * o.jv[b2]);
+                                for (int b2 = 0; b2 < 3; b2++) W[b2 * 6 + a] = w * (o.ju[a] * o.pu[b2] + o.jv[a] * o.pv[b2]);
+                            }
+                            E.W.push_back({o.cam, W});
                         }
-                        if (o.cam < 0) continue;
-                        double* Hc = &H[(size_t)(o.cam * 6) * D + o.cam * 6];
-                        std::array<double, 18> W;
-                        for (int a = 0; a < 6; a++) {
-                            g[o.cam * 6 + a] += w * (o.ju[a] * o.ru + o.jv[a] * o.rv);
-                            for (int b2 = 0; b2 < 6; b2++) Hc[a * D + b2] += w * (o.ju[a] * o.ju[b2] + o.jv[a] * o.jv[b2]);
-                            for (int b2 = 0; b2 < 3; b2++) W[a * 3 + b2] = w * (o.ju[a] * o.pu[b2] + o.jv[a] * o.pv[b2]);
+                        const Mark& a = mark[t];
+                        const Pose& ap = S.pose[a.frame];
+                        double z = std::max(toCamera(ap, a.X)[2], 0.02), r = (a.prior - 1 / z) / a.prior, d = -1 / (z * z) / a.prior;
+                        const double wp = kPrior / (1 + r * r / kLoose);
+                        for (int q = 0; q < 3; q++) {
+                            double jq = d * ap.R[q * 3 + 2];
+                            bp[q] += wp * jq * r;
+                            for (int s = 0; s < 3; s++) V[q * 3 + s] += wp * jq * d * ap.R[s * 3 + 2];
                         }
-                        E.W.push_back({o.cam, W});
-                    }
-                    const Mark& a = mark[t];
-                    const Pose& ap = S.pose[a.frame];
-                    double z = std::max(toCamera(ap, a.X)[2], 0.02), r = (a.prior - 1 / z) / a.prior, d = -1 / (z * z) / a.prior;
-                    const double wp = kPrior / (1 + r * r / kLoose);
-                    for (int q = 0; q < 3; q++) {
-                        double jq = d * ap.R[q * 3 + 2];
-                        bp[q] += wp * jq * r;
-                        for (int s = 0; s < 3; s++) V[q * 3 + s] += wp * jq * d * ap.R[s * 3 + 2];
-                    }
-                    for (int q = 0; q < 3; q++) V[q * 4] = V[q * 4] * (1 + lambda) + 1e-9;
-                    double det = V[0] * (V[4] * V[8] - V[5] * V[7]) - V[1] * (V[3] * V[8] - V[5] * V[6]) + V[2] * (V[3] * V[7] - V[4] * V[6]);
-                    E.Vi = {(V[4] * V[8] - V[5] * V[7]) / det, (V[2] * V[7] - V[1] * V[8]) / det, (V[1] * V[5] - V[2] * V[4]) / det,
-                            (V[5] * V[6] - V[3] * V[8]) / det, (V[0] * V[8] - V[2] * V[6]) / det, (V[2] * V[3] - V[0] * V[5]) / det,
-                            (V[3] * V[7] - V[4] * V[6]) / det, (V[1] * V[6] - V[0] * V[7]) / det, (V[0] * V[4] - V[1] * V[3]) / det};
-                    E.b = {bp[0], bp[1], bp[2]};
-                    for (auto& A : E.W) {
-                        double Y[18];
-                        for (int q = 0; q < 6; q++) for (int s = 0; s < 3; s++)
-                            Y[q * 3 + s] = A.second[q * 3] * E.Vi[s] + A.second[q * 3 + 1] * E.Vi[3 + s] + A.second[q * 3 + 2] * E.Vi[6 + s];
-                        for (int q = 0; q < 6; q++) g[A.first * 6 + q] -= Y[q * 3] * bp[0] + Y[q * 3 + 1] * bp[1] + Y[q * 3 + 2] * bp[2];
-                        for (auto& B : E.W) {
-                            if (B.first > A.first) break; // lower triangle, cameras are in order
-                            double* h = &H[(size_t)(A.first * 6) * D + B.first * 6];
-                            for (int q = 0; q < 6; q++) for (int s = 0; s < 6; s++)
-                                h[q * D + s] -= Y[q * 3] * B.second[s * 3] + Y[q * 3 + 1] * B.second[s * 3 + 1] + Y[q * 3 + 2] * B.second[s * 3 + 2];
+                        for (int q = 0; q < 3; q++) V[q * 4] = V[q * 4] * (1 + lambda) + 1e-9;
+                        double det = V[0] * (V[4] * V[8] - V[5] * V[7]) - V[1] * (V[3] * V[8] - V[5] * V[6]) + V[2] * (V[3] * V[7] - V[4] * V[6]);
+                        E.Vi = {(V[4] * V[8] - V[5] * V[7]) / det, (V[2] * V[7] - V[1] * V[8]) / det, (V[1] * V[5] - V[2] * V[4]) / det,
+                                (V[5] * V[6] - V[3] * V[8]) / det, (V[0] * V[8] - V[2] * V[6]) / det, (V[2] * V[3] - V[0] * V[5]) / det,
+                                (V[3] * V[7] - V[4] * V[6]) / det, (V[1] * V[6] - V[0] * V[7]) / det, (V[0] * V[4] - V[1] * V[3]) / det};
+                        E.b = {bp[0], bp[1], bp[2]};
+                        for (auto& A : E.W) {
+                            double Y[18];
+                            for (int q = 0; q < 6; q++) for (int s = 0; s < 3; s++)
+                                Y[q * 3 + s] = A.second[q] * E.Vi[s] + A.second[6 + q] * E.Vi[3 + s] + A.second[12 + q] * E.Vi[6 + s];
+                            for (int q = 0; q < 6; q++) g[A.first * 6 + q] -= Y[q * 3] * bp[0] + Y[q * 3 + 1] * bp[1] + Y[q * 3 + 2] * bp[2];
+                            for (auto& B : E.W) {
+                                if (B.first > A.first) break; // lower triangle, cameras are in order
+                                double* h = &H[(size_t)(A.first * 6) * D + B.first * 6];
+                                const double* b0 = B.second.data();
+                                for (int q = 0; q < 6; q++, h += D) {
+                                    const double y0 = Y[q * 3], y1 = Y[q * 3 + 1], y2 = Y[q * 3 + 2];
+                                    for (int s = 0; s < 6; s++) h[s] -= y0 * b0[s] + y1 * b0[6 + s] + y2 * b0[12 + s];
+                                }
+                            }
                         }
                     }
+                });
+                auto &H = sum[0].H, &g = sum[0].g, &errs = sum[0].errs;
+                for (int k = 1; k < parts; k++) {
+                    for (size_t q = 0; q < H.size(); q++) H[q] += sum[k].H[q];
+                    for (int q = 0; q < D; q++) g[q] += sum[k].g[q];
+                    errs.insert(errs.end(), sum[k].errs.begin(), sum[k].errs.end());
                 }
                 if (it == 0) { scale = std::clamp(2 * median(errs), 0.0004, 0.004); current = evaluate(); }
                 for (int q = 0; q < D; q++) H[(size_t)q * D + q] = H[(size_t)q * D + q] * (1 + lambda) + 1e-8;
@@ -558,7 +584,7 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
                 for (size_t n = 0; n < pts.size(); n++) {
                     keepX[n] = mark[pts[n]].X;
                     double r[3] = {el[n].b[0], el[n].b[1], el[n].b[2]};
-                    for (auto& A : el[n].W) for (int s = 0; s < 3; s++) for (int q = 0; q < 6; q++) r[s] -= A.second[q * 3 + s] * x[A.first * 6 + q];
+                    for (auto& A : el[n].W) for (int s = 0; s < 3; s++) for (int q = 0; q < 6; q++) r[s] -= A.second[s * 6 + q] * x[A.first * 6 + q];
                     for (int q = 0; q < 3; q++) mark[pts[n]].X[q] += el[n].Vi[q * 3] * r[0] + el[n].Vi[q * 3 + 1] * r[1] + el[n].Vi[q * 3 + 2] * r[2];
                 }
                 for (int c = 0; c < nv; c++) {

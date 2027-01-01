@@ -186,9 +186,10 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     const double t = s.seconds;
     p.texStrength = (float)s.texStrength; p.texPivot = (float)s.texPivot; p.texScale = (float)(7 / std::max(s.texScale, 0.01));
     p.texTurbulence = (float)s.turbulence; p.texFilament = (float)s.filament; p.texVorticity = (float)s.vorticity;
-    p.texAngle = (float)(s.texAngle * kDeg); p.texNearFade = (float)(s.texNearFade * 0.5); p.texSeed = (float)(s.texSeed % 1000) * 17.31f;
+    p.texCos = (float)std::cos(s.texAngle * kDeg); p.texSin = (float)std::sin(s.texAngle * kDeg); p.texNearFade = (float)(s.texNearFade * 0.5); p.texSeed = (float)(s.texSeed % 1000) * 17.31f;
     p.flowX = (float)(s.flow[0] * s.flowSpeed * t); p.flowY = (float)(s.flow[1] * s.flowSpeed * t); p.flowZ = (float)(s.flow[2] * s.flowSpeed * t);
-    p.vortexAngle = (float)std::remainder(s.vortexRate * t * 10 * kDeg, 360 * kDeg); p.vortexZ = (float)s.vortexZ; p.evolution = (float)(s.evolution * t * 0.5);
+    const double turn = s.vortexRate * t * 10 * kDeg;
+    p.vortexCos = (float)std::cos(turn); p.vortexSin = (float)std::sin(turn); p.vortexZ = (float)s.vortexZ; p.evolution = (float)(s.evolution * t * 0.5);
 
     // shafts
     switch (s.shaftMode) {
@@ -253,7 +254,50 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
         q.compsIn = q.compsOut = 4;
         return q;
     };
+    const bool cloudMain = s.view == kViewCloud, cloudInset = !cloudMain && s.insetView == kViewCloud;
+    auto shows = [&](int v) { return s.view == v || (s.insetView == v); };
+    const bool needScatter = shows(kViewFinal) || shows(kViewScatter);
+    // Scene lights first, then the virtual one, which may take its colour from them
+    auto addEmitters = [&](const std::vector<Emit>& em) {
+        for (auto& e : em) {
+            V3 c = toCamera(cam, e.p);
+            double zd = (std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) - g.zn) / (1 - g.zn);
+            if (s.sourceNearLimit > 0 && zd < s.sourceNearLimit) continue;
+            const double k = 0.16;
+            p.emitters[p.emitterCount++] = {(float)c[0], (float)c[1], (float)c[2], (float)e.rad, (float)(e.r * k), (float)(e.g * k), (float)(e.b * k), (float)(s.airFalloff * s.airFalloff * 12)};
+        }
+        p.virtualIndex = p.emitterCount;
+        if (s.virtualLum > 0) {
+            V3 c = toCamera(cam, virtW);
+            auto col = tintColor(s.virtualTint, cs);
+            if (s.virtualTint.mode == kColorScene && p.virtualIndex > 0) { // follow the scene's own light
+                double r = 0, gg = 0, b = 0;
+                for (int i = 0; i < p.virtualIndex; i++) { r += p.emitters[i].r; gg += p.emitters[i].g; b += p.emitters[i].b; }
+                double y = std::max(1e-9, r * luma[0] + gg * luma[1] + b * luma[2]);
+                col = {(float)(r / y), (float)(gg / y), (float)(b / y)};
+            }
+            double k = s.virtualLum * 0.004;
+            p.emitters[p.emitterCount++] = {(float)c[0], (float)c[1], (float)c[2], (float)std::max(s.virtualSize, 0.002),
+                                            (float)(col[0] * k), (float)(col[1] * k), (float)(col[2] * k), (float)(s.virtualFalloff * s.virtualFalloff * 4)};
+        }
+    };
+    // Without an analysed scene the lights have to be read from the current frame further down.
+    // In all other cases the parameters are complete here and go to the GPU once.
+    const bool lit3d = needScatter && ws && !p.ambient, ownSources = lit3d && !shot.scene;
+    if (needScatter && !ownSources)
+        addEmitters(lit3d ? sceneEmitters(shot.scene, p.thresholdLo, p.thresholdHi, luma, SY_MAX_EMITTERS - 2) : std::vector<Emit>{});
     gpu.setParams(p);
+
+    std::shared_ptr<const DepthMap> dm = ext ? nullptr : shot.depth;
+    BufferPtr low;
+    auto sendDepth = [&] {
+        float a = shot.a, b = shot.b;
+        if (!shot.hasAlign) normaliseDepth(*dm, a, b);
+        std::vector<float> v(dm->v.size());
+        for (size_t i = 0; i < v.size(); i++) v[i] = a * dm->v[i] + b;
+        low = gpu.filled(v.data(), v.size());
+    };
+    if (dm && !dm->empty()) sendDepth(); // before any work is queued, so that nothing has to be waited for
 
     auto lin = gpu.alloc((size_t)W * H * 4);
     SyPass q = pass(W, H);
@@ -261,11 +305,11 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     gpu.run(Kernel::ingest, q, {gpu.wrap(src.data)}, lin);
 
     // ---- depth
-    auto disp = gpu.alloc((size_t)W * H);
-    std::shared_ptr<const DepthMap> dm = shot.depth;
+    BufferPtr disp;
     if (ext) {
         q = pass(W, H, ext->width(), ext->height());
         q.strideIn = ext->stride; q.compsIn = ext->comps;
+        disp = gpu.alloc((size_t)W * H);
         gpu.run(Kernel::extdepth, q, {gpu.wrap(ext->data)}, disp);
     } else {
         if (!dm && shot.estimate) {
@@ -276,22 +320,19 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
             std::vector<float> cpu((size_t)nw * nh * 4);
             gpu.download(small, cpu.data(), cpu.size());
             dm = shot.estimate(cpu.data(), nw, nh);
+            if (dm && !dm->empty()) sendDepth();
         }
-        if (dm && !dm->empty()) {
-            float a = shot.a, b = shot.b;
-            if (!shot.hasAlign) normaliseDepth(*dm, a, b);
-            std::vector<float> v(dm->v.size());
-            for (size_t i = 0; i < v.size(); i++) v[i] = a * dm->v[i] + b;
-            auto low = gpu.alloc(v.size());
-            gpu.upload(low, v.data(), v.size());
-            auto guide = gpu.alloc(v.size() * 4);
-            gpu.run(Kernel::resample, pass(dm->w, dm->h, W, H), {lin}, guide);
+        if (low) {
+            auto color = gpu.alloc(dm->v.size() * 4), guide = gpu.alloc(dm->v.size() * 4);
+            gpu.run(Kernel::resample, pass(dm->w, dm->h, W, H), {lin}, color);
+            gpu.run(Kernel::guide, pass(dm->w, dm->h), {color, low}, guide);
             q = pass(W, H, dm->w, dm->h);
             q.f0 = (float)(s.edgeRefine * s.edgeRefine * 12);
-            gpu.run(Kernel::refine, q, {low, guide, lin}, disp);
+            disp = gpu.alloc((size_t)W * H);
+            gpu.run(Kernel::refine, q, {guide, lin}, disp);
         } else {
             std::vector<float> flat((size_t)W * H, 0.25f); // no depth: a wall in the middle of the scene
-            gpu.upload(disp, flat.data(), flat.size());
+            disp = gpu.filled(flat.data(), flat.size());
         }
     }
     auto separable = [&](Kernel k, int radius, float f0) {
@@ -315,9 +356,6 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     gpu.run(Kernel::depth, pass(W, H), {disp}, depth);
     disp.reset();
 
-    const bool cloudMain = s.view == kViewCloud, cloudInset = !cloudMain && s.insetView == kViewCloud;
-    auto shows = [&](int v) { return s.view == v || (s.insetView == v); };
-    const bool needScatter = shows(kViewFinal) || shows(kViewScatter);
     BufferPtr zlow = gpu.alloc((size_t)w * h * 2), air, halo, shafts, dust;
     gpu.run(Kernel::depthdown, pass(w, h, W, H), {depth}, zlow);
 
@@ -325,7 +363,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
     std::vector<CloudPoint> live;
     auto small = gpu.alloc((size_t)w * h * 4);
     gpu.run(Kernel::resample, pass(w, h, W, H), {lin}, small);
-    if (((needScatter && ws && !p.ambient) || cloudMain || cloudInset) && !shot.scene) {
+    if (ownSources || ((cloudMain || cloudInset) && !shot.scene)) {
         const int gw = 160, gh = std::clamp((int)std::lround(160 / aspect), 32, 240);
         auto c = gpu.alloc((size_t)gw * gh * 4), z = gpu.alloc((size_t)gw * gh * 2), e = gpu.alloc((size_t)w * h * 4), ec = gpu.alloc((size_t)gw * gh * 4);
         gpu.run(Kernel::resample, pass(gw, gh, w, h), {small}, c);
@@ -374,36 +412,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
         halo = diffuse(0.004 * std::pow(20.0, 1 - std::clamp(s.haloFalloff, 0.0, 1.0)), 1.0f);
 
         // ---- airlight
-        std::vector<Emit> em;
-        if (ws && !p.ambient) {
-            if (shot.scene) {
-                em = sceneEmitters(shot.scene, p.thresholdLo, p.thresholdHi, luma, SY_MAX_EMITTERS - 2);
-            } else {
-                em = gatherEmitters(live, {0, (int)live.size()}, 1, 2, luma, SY_MAX_EMITTERS - 2);
-            }
-            for (auto& e : em) {
-                V3 c = toCamera(cam, e.p);
-                double zd = (std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) - g.zn) / (1 - g.zn);
-                if (s.sourceNearLimit > 0 && zd < s.sourceNearLimit) continue;
-                const double k = 0.16;
-                p.emitters[p.emitterCount++] = {(float)c[0], (float)c[1], (float)c[2], (float)e.rad, (float)(e.r * k), (float)(e.g * k), (float)(e.b * k), (float)(s.airFalloff * s.airFalloff * 12)};
-            }
-        }
-        p.virtualIndex = p.emitterCount;
-        if (s.virtualLum > 0) {
-            V3 c = toCamera(ws ? cam : Pose{}, virtW);
-            auto col = tintColor(s.virtualTint, cs);
-            if (s.virtualTint.mode == kColorScene && p.virtualIndex > 0) { // follow the scene's own light
-                double r = 0, gg = 0, b = 0;
-                for (int i = 0; i < p.virtualIndex; i++) { r += p.emitters[i].r; gg += p.emitters[i].g; b += p.emitters[i].b; }
-                double y = std::max(1e-9, r * luma[0] + gg * luma[1] + b * luma[2]);
-                col = {(float)(r / y), (float)(gg / y), (float)(b / y)};
-            }
-            double k = s.virtualLum * 0.004;
-            p.emitters[p.emitterCount++] = {(float)c[0], (float)c[1], (float)c[2], (float)std::max(s.virtualSize, 0.002),
-                                            (float)(col[0] * k), (float)(col[1] * k), (float)(col[2] * k), (float)(s.virtualFalloff * s.virtualFalloff * 4)};
-        }
-        gpu.setParams(p);
+        if (ownSources) { addEmitters(gatherEmitters(live, {0, (int)live.size()}, 1, 2, luma, SY_MAX_EMITTERS - 2)); gpu.setParams(p); }
 
         BufferPtr veil, points;
         if (p.screenAirlight) veil = diffuse(0.05 * std::pow(12.0, 1 - std::clamp(s.airFalloff, 0.0, 1.0)), (float)(s.airLum * (p.ambient ? 0.5 : 0.3)));
@@ -418,16 +427,11 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
             q.f0 = 1; q.f1 = 1;
             gpu.run(Kernel::up, q, {points, veil}, air);
         } else air = veil ? veil : points;
-        BufferPtr zero;
-        auto blank = [&] {
-            if (!zero) {
-                zero = gpu.alloc((size_t)w * h * 4);
-                q = pass(w, h, w, h); // 0 * a + 0 * b
-                gpu.run(Kernel::up, q, {small, small}, zero);
-            }
-            return zero;
-        };
-        if (!air) air = blank();
+        if (!air) {
+            air = gpu.alloc((size_t)w * h * 4);
+            q = pass(w, h, w, h); // 0 * a + 0 * b
+            gpu.run(Kernel::up, q, {small, small}, air);
+        }
 
         // ---- air texture goes into the fourth channel
         BufferPtr tex;
@@ -461,7 +465,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
                 std::swap(a, b);
             }
             shafts = a;
-        } else shafts = blank();
+        }
 
         if (s.dust > 0) {
             dust = gpu.alloc((size_t)W * H);
@@ -484,8 +488,7 @@ void render(Backend& gpu, const Settings& s, const ShotFrame& shot, const HostIm
         if (cloudInset) { ox = (int)(p.insetX0 * W); oy = (int)(p.insetY0 * H); cw = (int)((p.insetX1 - p.insetX0) * W); ch = (int)((p.insetY1 - p.insetY0) * H); }
         if (ox + src.x1 >= dst.x1 && oy + src.y1 >= dst.y1 && ox + cw + src.x1 <= dst.x2 && oy + ch + src.y1 <= dst.y2) {
             auto img = drawCloud(s, shot, live, cw, ch, p, aspect);
-            auto b = gpu.alloc(img.size());
-            gpu.upload(b, img.data(), img.size());
+            auto b = gpu.filled(img.data(), img.size());
             gpu.run(Kernel::blit, window(ox, oy, cw, ch), {b}, host);
         }
     }

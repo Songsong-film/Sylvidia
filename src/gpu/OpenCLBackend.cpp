@@ -165,14 +165,16 @@ public:
     void download(const BufferPtr& s, float* d, size_t n) override {
         check(api().readBuffer(q_, (cl_mem)s->native, 1, 0, n * sizeof(float), d, 0, nullptr, nullptr), "clEnqueueReadBuffer");
     }
-    void setParams(const SyParams& p) override {
+    // Filled while it is created, so there is no wait for what the host has queued before us
+    BufferPtr filled(const float* s, size_t n) override {
         auto b = std::make_shared<ClBuffer>();
         cl_int e = 0;
-        b->native = api().createBuffer(ctx_, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, sizeof(p), const_cast<SyParams*>(&p), &e);
+        b->native = api().createBuffer(ctx_, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, n * sizeof(float), const_cast<float*>(s), &e);
         check(e, "clCreateBuffer");
         b->kind = ClBuffer::Released; // freed by the driver once queued work is done
-        params_ = b;
+        return b;
     }
+    void setParams(const SyParams& p) override { params_ = filled(reinterpret_cast<const float*>(&p), sizeof(p) / 4); }
     void run(Kernel k, const SyPass& pass, std::initializer_list<BufferPtr> in, const BufferPtr& out) override {
         if (!prog_) loadProgram();
         if (!params_) setParams(SyParams{});

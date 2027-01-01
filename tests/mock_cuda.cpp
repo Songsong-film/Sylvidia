@@ -21,13 +21,15 @@ static const std::map<std::string, Fn> kernels = {SY_KERNEL_LIST(E)};
 static std::map<unsigned long long, size_t> mem;
 static std::mutex mtx;
 static int ctx, stream;
+static thread_local void* current = &ctx;
 static void die(const char* s) { std::printf("FAIL mock CUDA: %s\n", s); std::exit(1); }
 static bool valid(unsigned long long p) { auto it = mem.upper_bound(p); return it != mem.begin() && (--it, p < it->first + it->second); }
 
 API int cuInit(unsigned) { return 0; }
 API int cuDeviceGet(int* d, int) { *d = 0; return 0; }
 API int cuCtxCreate_v2(void** c, unsigned, int) { *c = &ctx; return 0; }
-API int cuCtxGetCurrent(void** c) { *c = std::getenv("MOCK_CUDA_NO_CONTEXT") ? nullptr : &ctx; return 0; }
+API int cuCtxGetCurrent(void** c) { *c = std::getenv("MOCK_CUDA_NO_CONTEXT") ? nullptr : current; return 0; }
+API int cuCtxSetCurrent(void* c) { current = c; return 0; }
 API int cuCtxSynchronize() { return 0; }
 API int cuStreamCreate(void** s, unsigned) { *s = &stream; return 0; }
 API int cuStreamSynchronize(void* s) { if (s && s != &stream) die("unknown stream"); return 0; }

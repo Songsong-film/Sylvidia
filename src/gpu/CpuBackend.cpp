@@ -1,44 +1,25 @@
 #include "Backend.h"
 
-#include <algorithm>
-#include <atomic>
 #include <cstring>
-#include <thread>
-#include <vector>
 
 namespace sy {
 
-const char* const kKernelNames[] = {"ingest", "extdepth", "resample", "refine", "morph", "gauss", "depth", "depthdown",
+const char* const kKernelNames[] = {"ingest", "extdepth", "resample", "guide", "refine", "morph", "gauss", "depth", "depthdown",
     "extract", "down", "up", "air", "pack", "emitters", "shafts2d", "shafts3d", "denoise", "dust", "blit", "composite"};
 
 namespace cpu {
 #include "../kernels/SyKernels.h"
 
-using Fn = void (*)(const float*, const float*, const float*, const float*, const float*, const float*, const float*,
-                    float*, const SyParams*, SyPass, int, int);
-#define SY_ENTRY(N) &sy_b_##N,
+// One function per kernel that covers a band of rows, so the compiler can inline the pixel code.
+using Fn = void (*)(const float* const*, float*, const SyParams*, const SyPass&, int, int);
+#define SY_ENTRY(N) [](const float* const* i, float* out, const SyParams* P, const SyPass& q, int y0, int y1) { \
+    for (int y = y0; y < y1; y++) for (int x = 0; x < q.w; x++) \
+        sy_b_##N(i[0], i[1], i[2], i[3], i[4], i[5], i[6], out, P, q, x, y); },
 const Fn kTable[] = {SY_KERNEL_LIST(SY_ENTRY)};
 static_assert(sizeof(kTable) / sizeof(kTable[0]) == (size_t)Kernel::count, "kernel list out of sync");
 } // namespace cpu
 
 void (*backendLog)(const std::string&) = nullptr;
-
-void parallelRows(int rows, const std::function<void(int, int)>& body) {
-    int n = std::min<int>(std::max(1u, std::thread::hardware_concurrency()), (rows + 7) / 8);
-    if (n <= 1) { body(0, rows); return; }
-    std::atomic<int> next{0};
-    auto work = [&] {
-        for (;;) {
-            int a = next.fetch_add(8);
-            if (a >= rows) return;
-            body(a, std::min(a + 8, rows));
-        }
-    };
-    std::vector<std::thread> pool;
-    for (int i = 1; i < n; i++) pool.emplace_back(work);
-    work();
-    for (auto& t : pool) t.join();
-}
 
 namespace {
 struct CpuBuffer : Buffer {
@@ -69,11 +50,7 @@ public:
         int n = 0;
         for (auto& b : in) p[n++] = b ? (const float*)b->native : nullptr;
         auto fn = cpu::kTable[(int)k];
-        parallelRows(q.h, [&](int a, int b) {
-            for (int y = a; y < b; y++)
-                for (int x = 0; x < q.w; x++)
-                    fn(p[0], p[1], p[2], p[3], p[4], p[5], p[6], (float*)out->native, &params_, q, x, y);
-        });
+        parallelRows(q.h, [&](int a, int b) { fn(p, (float*)out->native, &params_, q, a, b); });
     }
     void finish() override {}
 };

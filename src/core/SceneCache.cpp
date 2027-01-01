@@ -8,7 +8,6 @@
 #include <filesystem>
 #include <fstream>
 #include <list>
-#include <map>
 #include <mutex>
 #include <random>
 
@@ -19,7 +18,19 @@ namespace {
 std::mutex gLock;
 struct Item { std::string key; std::shared_ptr<const DepthMap> map; };
 std::list<Item>& lru() { static auto* l = new std::list<Item>; return *l; }
-std::map<std::string, ScenePtr>& scenes() { static auto* m = new std::map<std::string, ScenePtr>; return *m; }
+// Most recently used first. Long clips take some ten megabytes each, so old ones are dropped and read again when needed.
+std::list<std::pair<std::string, ScenePtr>>& scenes() { static auto* l = new std::list<std::pair<std::string, ScenePtr>>; return *l; }
+void keepScene(const std::string& id, const ScenePtr& s) { // with gLock held
+    scenes().remove_if([&](const auto& e) { return e.first == id; });
+    scenes().push_front({id, s});
+    size_t total = 0;
+    auto it = scenes().begin();
+    for (; it != scenes().end(); ++it) {
+        total += it->second->warp.size() * sizeof(float) + it->second->cloud.size() * sizeof(CloudPoint);
+        if (total > SceneCache::kSceneMemory && it != scenes().begin()) break;
+    }
+    scenes().erase(it, scenes().end());
+}
 
 bool validId(const std::string& id) { // ids come back from project files: never let one name a path
     return !id.empty() && id.size() <= 64 && std::all_of(id.begin(), id.end(), [](char c) { return std::isalnum((unsigned char)c); });
@@ -127,15 +138,15 @@ bool SceneCache::saveScene(const std::string& id, const Scene& s) {
         o.write(reinterpret_cast<const char*>(s.cloud.data()), (std::streamsize)(s.cloud.size() * sizeof(CloudPoint)));
     });
     std::lock_guard<std::mutex> l(gLock);
-    scenes()[id] = std::make_shared<Scene>(s);
+    keepScene(id, std::make_shared<Scene>(s));
     return ok;
 }
 
 ScenePtr SceneCache::loadScene(const std::string& id) {
     if (!validId(id)) return nullptr;
     std::lock_guard<std::mutex> l(gLock);
-    auto it = scenes().find(id);
-    if (it != scenes().end()) return it->second;
+    for (auto it = scenes().begin(); it != scenes().end(); ++it)
+        if (it->first == id) { scenes().splice(scenes().begin(), scenes(), it); return it->second; }
     std::ifstream in(dirOf(id) / "scene.sys", std::ios::binary);
     auto s = std::make_shared<Scene>();
     uint32_t magic, nf, nk, nc; int32_t first;
@@ -152,14 +163,14 @@ ScenePtr SceneCache::loadScene(const std::string& id) {
     in.read(reinterpret_cast<char*>(s->cloud.data()), (std::streamsize)(nc * sizeof(CloudPoint)));
     if (!in) return nullptr;
     for (int v : s->cloudStart) if (v < 0 || v > (int)nc) return nullptr;
-    scenes()[id] = s;
+    keepScene(id, s);
     return s;
 }
 
 void SceneCache::remove(const std::string& id) {
     if (!validId(id)) return;
     std::lock_guard<std::mutex> l(gLock);
-    scenes().erase(id);
+    scenes().remove_if([&](const auto& e) { return e.first == id; });
     lru().remove_if([&](const Item& i) { return i.key.compare(0, id.size() + 1, id + ":") == 0; });
     std::error_code ec;
     // only files this class wrote

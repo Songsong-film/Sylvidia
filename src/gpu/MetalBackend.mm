@@ -123,6 +123,7 @@ public:
         b->native = p;
         return b;
     }
+    BufferPtr filled(const float* s, size_t n) override { return shared(s, n * 4); }
     void upload(const BufferPtr& d, const float* s, size_t n) override { copy(shared(s, n * 4), d, n * 4); }
     void download(const BufferPtr& s, float* d, size_t n) override {
         auto tmp = shared(nullptr, n * 4);
