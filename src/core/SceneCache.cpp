@@ -60,7 +60,7 @@ template <class F> bool writeAtomic(const fs::path& p, F body) {
     return true;
 }
 // Raise the last digit when stored values change meaning. Older files are then ignored.
-constexpr uint32_t kDepthMagic = 0x32445953, kSceneMagic = 0x34535953;
+constexpr uint32_t kDepthMagic = 0x32445953, kSceneMagic = 0x35535953;
 } // namespace
 
 std::string SceneCache::root() {
@@ -128,7 +128,7 @@ std::shared_ptr<const DepthMap> SceneCache::loadDepth(const std::string& id, int
 bool SceneCache::saveScene(const std::string& id, const Scene& s) {
     if (!validId(id)) return false;
     bool ok = writeAtomic(dirOf(id) / "scene.sys", [&](std::ostream& o) {
-        put(o, kSceneMagic); put(o, (int32_t)s.first);
+        put(o, kSceneMagic); put(o, (int32_t)s.first); put(o, (int32_t)s.space);
         put(o, s.fov); put(o, s.range); put(o, s.aspect); put(o, s.error);
         put(o, (uint32_t)s.frames.size()); put(o, (uint32_t)s.cloudStart.size()); put(o, (uint32_t)s.cloud.size());
         o.write(reinterpret_cast<const char*>(s.frames.data()), (std::streamsize)(s.frames.size() * sizeof(SceneFrame)));
@@ -150,11 +150,12 @@ ScenePtr SceneCache::loadScene(const std::string& id) {
         if (it->first == id) { scenes().splice(scenes().begin(), scenes(), it); return it->second; }
     std::ifstream in(dirOf(id) / "scene.sys", std::ios::binary);
     auto s = std::make_shared<Scene>();
-    uint32_t magic, nf, nk, nc; int32_t first;
-    if (!in || !get(in, magic) || magic != kSceneMagic || !get(in, first) || !get(in, s->fov) || !get(in, s->range) ||
+    uint32_t magic, nf, nk, nc; int32_t first, space;
+    if (!in || !get(in, magic) || magic != kSceneMagic || !get(in, first) || !get(in, space) || !get(in, s->fov) || !get(in, s->range) ||
         !get(in, s->aspect) || !get(in, s->error) || !get(in, nf) || !get(in, nk) || !get(in, nc)) return nullptr;
     if (nf > 10000000u || nk > 100000u || nc > 50000000u) return nullptr;
     s->first = first;
+    s->space = space;
     s->frames.resize(nf); s->cloudStart.resize(nk); s->cloud.resize(nc);
     in.read(reinterpret_cast<char*>(s->frames.data()), (std::streamsize)(nf * sizeof(SceneFrame)));
     uint32_t warp = 0;

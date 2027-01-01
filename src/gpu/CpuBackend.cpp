@@ -19,6 +19,9 @@ const Fn kTable[] = {SY_KERNEL_LIST(SY_ENTRY)};
 static_assert(sizeof(kTable) / sizeof(kTable[0]) == (size_t)Kernel::count, "kernel list out of sync");
 } // namespace cpu
 
+float decodeValue(int curve, float v) { return cpu::sy_decode(curve, v); }
+float encodeValue(int curve, float v) { return cpu::sy_encode(curve, v); }
+
 void (*backendLog)(const std::string&) = nullptr;
 
 namespace {

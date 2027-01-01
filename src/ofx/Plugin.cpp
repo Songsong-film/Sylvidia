@@ -1,17 +1,22 @@
 // OpenFX entry points, written against the C API.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <future>
+#include <deque>
+#include <exception>
 #include <list>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../core/DepthEngine.h"
+#include "../core/DepthFill.h"
 #include "../core/Pipeline.h"
 #include "Params.h"
 #include "ofxGPURender.h"
@@ -235,8 +240,8 @@ OfxPropertySetHandle clipProps(OfxImageEffectHandle fx, const char* clip) {
 using DepthPtr = std::shared_ptr<const DepthMap>;
 
 // Depth of recently seen pictures, so that moving a slider does not run the network again.
-DepthPtr estimateCached(const float* rgba, int w, int h, int level) {
-    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)w << 40 ^ (uint64_t)h << 20;
+DepthPtr estimateCached(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
+    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)(&cs - kColorSpaces) * 104729 ^ (uint64_t)w << 40 ^ (uint64_t)h << 20;
     for (size_t i = 0; i < (size_t)w * h * 4; i += 3) { uint32_t v; std::memcpy(&v, rgba + i, 4); key = (key ^ (v >> 6)) * 1099511628211ull; }
     static std::mutex m, working;
     static auto* seen = new std::list<std::pair<uint64_t, DepthPtr>>;
@@ -248,7 +253,7 @@ DepthPtr estimateCached(const float* rgba, int w, int h, int level) {
     if (auto d = find()) return d;
     std::lock_guard<std::mutex> one(working); // another render may be estimating this very picture
     if (auto d = find()) return d;
-    auto d = std::make_shared<DepthMap>(DepthEngine::get().estimate(rgba, w, h, level));
+    auto d = std::make_shared<DepthMap>(DepthEngine::get().estimate(rgba, w, h, cs, level));
     std::lock_guard<std::mutex> l(m);
     seen->push_front({key, d});
     if (seen->size() > 12) seen->pop_back();
@@ -274,11 +279,27 @@ DepthPtr alignedCached(const ScenePtr& sc, int frame, const DepthPtr& raw) {
     return d;
 }
 
+// The point cloud holds linear colours, decoded as the clip was understood when it was analysed. They are means
+// of many pixels, so this is close but not what another analysis gives.
+ScenePtr inSpace(const ScenePtr& sc, int space) {
+    if (!sc || sc->space == space) return sc;
+    static std::mutex m;
+    static ScenePtr from, to;
+    std::lock_guard<std::mutex> l(m);
+    if (from == sc && to->space == space) return to;
+    auto n = std::make_shared<Scene>(*sc);
+    n->space = space;
+    const int a = colorSpace(sc->space).curve, b = colorSpace(space).curve;
+    for (auto& p : n->cloud) for (float* v : {&p.r, &p.g, &p.b, &p.peak}) *v = decodeValue(b, encodeValue(a, *v));
+    from = sc; to = n;
+    return to;
+}
+
 ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
     ShotFrame f;
     int frame = (int)std::lround(time);
     std::string id = readString(fx, "sceneId");
-    ScenePtr sc = id.empty() ? nullptr : SceneCache::loadScene(id);
+    ScenePtr sc = id.empty() ? nullptr : inSpace(SceneCache::loadScene(id), s.colorSpace);
     bool inScene = sc && sc->has(frame);
     if (s.space == kWorldSpace && sc && !sc->frames.empty()) {
         f.scene = sc;
@@ -291,15 +312,16 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
     }
     if (s.depthSource == kDepthOff || s.depthSource == kDepthExternal) return f;
 
+    const ColorSpace& cs = colorSpace(s.colorSpace);
     int level = s.depthModelSize;
     if (s.depthSource == kDepthLive || id.empty()) {
-        f.estimate = [level](const float* p, int w, int h) { return estimateCached(p, w, h, level); };
+        f.estimate = [&cs, level](const float* p, int w, int h) { return estimateCached(p, w, h, cs, level); };
         return f;
     }
     DepthPtr d = SceneCache::loadDepth(id, frame);
     if (!d) {
-        f.estimate = [level, id, frame](const float* p, int w, int h) {
-            auto r = estimateCached(p, w, h, level);
+        f.estimate = [&cs, level, id, frame](const float* p, int w, int h) {
+            auto r = estimateCached(p, w, h, cs, level);
             SceneCache::saveDepth(id, frame, *r);
             return r;
         };
@@ -390,8 +412,29 @@ void showError(OfxImageEffectHandle fx, const std::string& s) {
     if (gMsg) gMsg->message(fx, kOfxMessageError, "", "%s", s.c_str());
 }
 
+// What the ingest kernel does, with a table instead of transfer functions
+void decodeImage(const HostImage& im, int curve, float* out) {
+    constexpr int N = 4096;
+    std::vector<float> table(N + 2);
+    for (int i = 0; i < N + 2; i++) table[i] = decodeValue(curve, (float)i / N);
+    auto decode = [&](float v) {
+        if (v >= 0 && v <= 1) { const float p = v * N; const int i = (int)p; return table[i] + (table[i + 1] - table[i]) * (p - i); }
+        return std::isnan(v) ? 0.0f : std::clamp(decodeValue(curve, v), -1e6f, 1e6f);
+    };
+    const int W = im.width();
+    parallelRows(im.height(), [&](int a, int b) {
+        for (int y = a; y < b; y++) for (int x = 0; x < W; x++) {
+            const float* s = (const float*)im.data + (size_t)y * im.stride + (size_t)x * im.comps;
+            float* o = out + ((size_t)y * W + x) * 4;
+            for (int c = 0; c < 3; c++) o[c] = decode(s[c]);
+            o[3] = 1;
+        }
+    });
+}
+
 std::string analyze(OfxImageEffectHandle fx, double time) {
     Settings s = readSettings(fx, time);
+    const ColorSpace& cs = colorSpace(s.colorSpace);
     auto cp = clipProps(fx, kOfxImageEffectSimpleSourceClipName);
     if (!cp) throw std::runtime_error("no source clip");
     double par = getDbl(cp, kOfxImagePropPixelAspectRatio, 1);
@@ -414,85 +457,153 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
         ~Progress() { if (on) gProgress->progressEnd(fx); }
     } progress(fx);
 
-    std::unique_ptr<SceneBuilder> builder;
     const int count = last - first + 1;
     std::vector<float> before;
     int repeats = 0;
     double aspect = 1;
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
+    const double loadedBefore = DepthEngine::get().loading();
+    double tHost = 0, tPrepare = 0, tWork = 0, tDepth = 0, tTrack = 0; // seconds, for the log
     try {
-        // The network and the tracker work on one frame while the host delivers the next.
-        std::future<void> working;      // its destructor waits, also when something below throws
+        // This thread gets the frames from the host. Another one measures motion, runs the network
+        // where it is needed and tracks the camera, a few frames behind.
+        struct Job { std::vector<float> gray, net, color; };
+        struct Size { int nw, nh, tw, th, gw, gh; } z{};
+        std::unique_ptr<SceneBuilder> builder;
+        std::unique_ptr<DepthFill> fill;
+        std::mutex m;
+        std::condition_variable changed;
+        std::deque<Job> jobs;
+        std::deque<std::vector<float>> colors;      // of frames whose depth is still open
+        bool ended = false;
+        std::exception_ptr failed;
+        struct Worker { // stops and joins, also when something below throws
+            std::thread t; std::mutex& m; std::condition_variable& c; bool stop = false;
+            void finish() { if (t.joinable()) t.join(); }
+            ~Worker() { { std::lock_guard<std::mutex> l(m); stop = true; } c.notify_all(); finish(); }
+        } worker{{}, m, changed};
+        auto work = [&] {
+            try {
+                for (;;) {
+                    Job j;
+                    {
+                        std::unique_lock<std::mutex> l(m);
+                        changed.wait(l, [&] { return worker.stop || ended || !jobs.empty(); });
+                        if (worker.stop) return;
+                        if (jobs.empty()) break;
+                        j = std::move(jobs.front());
+                        jobs.pop_front();
+                    }
+                    changed.notify_all();
+                    auto t = Clock::now();
+                    colors.push_back(std::move(j.color));
+                    fill->add(std::move(j.gray), std::move(j.net));
+                    tWork += since(t);
+                }
+                fill->finish();
+            } catch (...) {
+                std::lock_guard<std::mutex> l(m);
+                failed = std::current_exception();
+            }
+            changed.notify_all();
+        };
         for (int f = first; f <= last; f++) {
             if (gFx->abort && gFx->abort(fx)) throw std::runtime_error("cancelled");
             if (!progress.step(0.95 * (f - first) / count)) throw std::runtime_error("cancelled");
             Image src;
+            auto t = Clock::now();
             if (!src.fetch(fx, kOfxImageEffectSimpleSourceClipName, f)) throw std::runtime_error("the host did not deliver frame " + std::to_string(f));
+            tHost += since(t);
+            t = Clock::now();
             const HostImage& im = src.img;
             const int W = im.width(), H = im.height();
-            aspect = (double)W / H * par;
+            if (f == first) {
+                aspect = (double)W / H * par;
+                DepthEngine::inputSize(s.depthModelSize, aspect, z.nw, z.nh);
+                z.tw = 512; z.th = std::clamp((int)std::lround(512 / aspect), 96, 768);
+                z.gw = 160; z.gh = std::clamp((int)std::lround(160 / aspect), 32, 240);
+                builder.reset(new SceneBuilder(first, count, aspect));
+                fill.reset(new DepthFill(z.tw, z.th,
+                    [&](const std::vector<float>& net) {
+                        auto t = Clock::now();
+                        DepthMap d = DepthEngine::get().estimate(net.data(), z.nw, z.nh, cs, s.depthModelSize);
+                        tDepth += since(t);
+                        return d;
+                    },
+                    [&](int i, const std::vector<float>& gray, const DepthMap& d) {
+                        if (!SceneCache::saveDepth(id, first + i, d)) throw std::runtime_error("cannot write to " + SceneCache::root());
+                        auto t = Clock::now();
+                        builder->addFrame(gray, z.tw, z.th, d, colors.front(), z.gw, z.gh);
+                        colors.pop_front();
+                        tTrack += since(t);
+                    }));
+                worker.t = std::thread(work);
+            }
             auto cpu = makeCpuBackend();
-            SyParams p{};
-            cpu->setParams(p);
             auto lin = cpu->alloc((size_t)W * H * 4);
-            SyPass q{};
-            q.w = W; q.h = H; q.strideIn = im.stride; q.compsIn = im.comps;
-            cpu->run(Kernel::ingest, q, {cpu->wrap(im.data)}, lin);
+            float* full = (float*)lin->native;
+            decodeImage(im, cs.curve, full);
             auto fit = [&](int w, int h) {
-                auto o = cpu->alloc((size_t)w * h * 4);
+                std::vector<float> o((size_t)w * h * 4);
                 SyPass r{};
                 r.w = w; r.h = h; r.aw = W; r.ah = H;
-                cpu->run(Kernel::resample, r, {lin}, o);
+                cpu->run(Kernel::resample, r, {lin}, cpu->wrap(o.data()));
                 return o;
             };
-            int nw, nh;
-            DepthEngine::inputSize(s.depthModelSize, aspect, nw, nh);
-            auto net = fit(nw, nh);
-
-            const int tw = 512, th = std::clamp((int)std::lround(512 / aspect), 96, 768);
-            auto g = fit(tw, th);
-            const float* l = kLuma;
-            std::vector<float> gray((size_t)tw * th), color;
-            const float* gp = (const float*)g->native;
-            for (size_t i = 0; i < gray.size(); i++)
-                gray[i] = std::log2(1 + 20 * std::max(0.0f, l[0] * gp[i * 4] + l[1] * gp[i * 4 + 1] + l[2] * gp[i * 4 + 2])) / 6;
-            repeats += gray == before;
-            before = gray;
-            if (!builder) builder.reset(new SceneBuilder(first, count, aspect));
-            const int gw = 160, gh = std::clamp((int)std::lround(160 / aspect), 32, 240);
+            Job j;
+            j.net = fit(z.nw, z.nh);
+            const auto g = fit(z.tw, z.th);
+            const auto l = lumaWeights(cs);
+            j.gray.resize((size_t)z.tw * z.th);
+            for (size_t i = 0; i < j.gray.size(); i++)
+                j.gray[i] = std::log2(1 + 20 * std::max(0.0f, l[0] * g[i * 4] + l[1] * g[i * 4 + 1] + l[2] * g[i * 4 + 2])) / 6;
+            repeats += j.gray == before;
+            before = j.gray;
             if (builder->wantsColor(f - first)) {
-                auto c = fit(gw, gh);
-                color.assign((const float*)c->native, (const float*)c->native + (size_t)gw * gh * 4);
-                const float* full = (const float*)lin->native;
+                j.color = fit(z.gw, z.gh);
+                const int gw = z.gw, gh = z.gh;
                 parallelRows(gh, [&](int a, int b) {
                     for (int y = a; y < b; y++) for (int x = 0; x < gw; x++) {
                         float peak = 0;
-                        for (int j = (int)((int64_t)y * H / gh); j < std::max((int)((int64_t)(y + 1) * H / gh), (int)((int64_t)y * H / gh) + 1); j++)
-                            for (int i = (int)((int64_t)x * W / gw); i < std::max((int)((int64_t)(x + 1) * W / gw), (int)((int64_t)x * W / gw) + 1); i++) {
-                                const float* v = full + ((size_t)j * W + i) * 4;
-                                peak = std::max({peak, l[0] * v[0] + l[1] * v[1] + l[2] * v[2], 0.5f * std::max({v[0], v[1], v[2]})});
+                        for (int v = (int)((int64_t)y * H / gh); v < std::max((int)((int64_t)(y + 1) * H / gh), (int)((int64_t)y * H / gh) + 1); v++)
+                            for (int u = (int)((int64_t)x * W / gw); u < std::max((int)((int64_t)(x + 1) * W / gw), (int)((int64_t)x * W / gw) + 1); u++) {
+                                const float* c = full + ((size_t)v * W + u) * 4;
+                                peak = std::max({peak, l[0] * c[0] + l[1] * c[1] + l[2] * c[2], 0.5f * std::max({c[0], c[1], c[2]})});
                             }
-                        color[((size_t)y * gw + x) * 4 + 3] = peak;
+                        j.color[((size_t)y * gw + x) * 4 + 3] = peak;
                     }
                 });
             }
-            if (working.valid()) working.get();
-            working = std::async(std::launch::async, [&, f, nw, nh, net, tw, th, gw, gh, gray = std::move(gray), color = std::move(color)] {
-                DepthMap d = DepthEngine::get().estimate((const float*)net->native, nw, nh, s.depthModelSize);
-                if (!SceneCache::saveDepth(id, f, d)) throw std::runtime_error("cannot write to " + SceneCache::root());
-                builder->addFrame(gray, tw, th, d, color, gw, gh);
-            });
+            tPrepare += since(t);
+            std::unique_lock<std::mutex> lock(m);
+            changed.wait(lock, [&] { return failed || jobs.size() < 3; });
+            if (failed) std::rethrow_exception(failed);
+            jobs.push_back(std::move(j));
+            lock.unlock();
+            changed.notify_all();
         }
-        if (working.valid()) working.get();
+        { std::lock_guard<std::mutex> l(m); ended = true; }
+        changed.notify_all();
+        worker.finish();
+        if (failed) std::rethrow_exception(failed);
         progress.step(0.96);
-        Motion m = (Motion)std::clamp(readInt(fx, "motion", time, 0), 0, 2);
-        Scene sc = builder->solve(m, s.fov, s.depthRange);
+        Motion kind = (Motion)std::clamp(readInt(fx, "motion", time, 0), 0, 2);
+        const double tFrames = since(began);
+        Scene sc = builder->solve(kind, s.fov, s.depthRange);
+        sc.space = (int)(&cs - kColorSpaces);
+        char times[256];
+        std::snprintf(times, sizeof times, "analysis of %d frames: %.1f s (host %.1f, prepare %.1f, depth %.1f for %d frames with %.1f to load the network, motion %.1f, tracking %.1f), camera %.1f s", count, tFrames, tHost, tPrepare, tDepth,
+                      fill->estimated(), DepthEngine::get().loading() - loadedBefore, tWork - tDepth - tTrack, tTrack, since(began) - tFrames);
+        logLine(times);
         if (!SceneCache::saveScene(id, sc)) throw std::runtime_error("cannot write to " + SceneCache::root());
         writeString(fx, "sceneId", id);
-        const std::string why = DepthEngine::get().error();
-        logLine("depth network on " + DepthEngine::get().provider() + (why.empty() ? "" : " (" + why + ")"));
-        char msg[256];
-        std::snprintf(msg, sizeof msg, "Frames %d-%d, FOV %.0f, track error %.2f%%, %zuk points, %s", first, last, sc.fov, sc.error, sc.cloud.size() / 1000,
-                      DepthEngine::get().provider().c_str());
+        const std::string device = DepthEngine::get().provider(), why = DepthEngine::get().error(), slow = DepthEngine::get().slowReason();
+        logLine("depth network on " + device + (why.empty() ? "" : " (" + why + ")"));
+        char msg[400];
+        std::snprintf(msg, sizeof msg, "Frames %d-%d in %.0f s, FOV %.0f, track error %.2f%%, %zuk points, depth on %s%s%.160s%s", first, last, since(began), sc.fov, sc.error, sc.cloud.size() / 1000,
+                      device.c_str(), slow.empty() ? "" : " (slow: ", slow.c_str(), slow.empty() ? "" : ")");
         if (count > 1 && repeats == count - 1) { // a still, or a host that ignores the requested time
             logLine("analysis: the host delivered the same picture for every frame");
             return std::string(msg) + ". Every frame was the same picture, so camera motion is unknown";

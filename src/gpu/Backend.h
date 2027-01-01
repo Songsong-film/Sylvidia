@@ -58,6 +58,10 @@ public:
 
 extern void (*backendLog)(const std::string&);   // set by the plug-in; may be called from a driver thread
 
+// The transfer curves of the kernels, for single values
+float decodeValue(int curve, float v);
+float encodeValue(int curve, float v);
+
 // Run body on all cores and return when it is done. Calls may be nested. An exception in body
 // is passed on to the caller.
 void parallelFor(int count, const std::function<void(int)>& body);      // body(index)

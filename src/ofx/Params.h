@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "../core/Color.h"
 #include "../core/Settings.h"
 
 namespace sy {
@@ -17,6 +18,11 @@ template <class V> void tintParams(V& v, const char* prefix, const char* what, T
 }
 
 template <class V> void visitParams(V& v, Settings& s) {
+    std::vector<const char*> spaces;
+    for (int i = 0; i < kColorSpaceCount; i++) spaces.push_back(kColorSpaces[i].label);
+    // Up to 0.1.1 this was "colorSpace" with DaVinci Intermediate as its default. Projects stored that
+    // without anyone having chosen it, so the old value is left behind under the old name.
+    v.choice("workingSpace", "Color Space", s.colorSpace, spaces, "Color space of the picture that enters the node. Scattering is computed in scene linear light");
     v.choice("space", "Scatter Space", s.space, {"Screen Space (2D)", "World Space (3D)"}, "2D is fast and needs no analysis. 3D anchors light and air to the scene");
     v.choice("view", "Display", s.view, {"Final", "Depth", "Normals", "Light Sources", "Scattered Light Only", "Point Cloud"}, "What the node outputs");
     int inset = s.insetView + 1;

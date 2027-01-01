@@ -22,7 +22,7 @@ struct DepthMap {
 
 struct CloudPoint {
     float x, y, z;      // world
-    float r, g, b;      // linear working space, cell mean
+    float r, g, b;      // linear, cell mean
     float peak;         // brightest value inside the cell
     float area;         // surface covered by the cell, facing the camera
 };
@@ -34,6 +34,7 @@ struct SceneFrame {
 
 struct Scene {
     int first = 0;
+    int space = 0;                  // colour space the cloud was decoded with
     double fov = 50, range = 12;    // horizontal degrees, far/near
     double aspect = 16.0 / 9;
     double error = 0;               // median reprojection error, percent of image width
