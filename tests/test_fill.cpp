@@ -22,7 +22,7 @@ static float texture(float x, float y, int s) {
 
 int main() {
     const int W = 256, H = 144, N = 40, cut = 25;
-    auto card = [](int t, int x, int y) { const float cx = (t < cut ? 60 : 150) + 1.7f * (t % cut), cy = 70 + 0.6f * (t % cut); return std::fabs(x - cx) < 32 && std::fabs(y - cy) < 30; };
+    auto card = [&](int t, int x, int y) { const float cx = (t < cut ? 60 : 150) + 1.7f * (t % cut), cy = 70 + 0.6f * (t % cut); return std::fabs(x - cx) < 32 && std::fabs(y - cy) < 30; };
     auto truth = [&](int t) {
         DepthMap d{W, H, std::vector<float>(W * H)};
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) d.v[y * W + x] = card(t, x, y) ? 4.0f : 1.0f + (float)y / H;
