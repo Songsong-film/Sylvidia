@@ -207,6 +207,7 @@ struct DepthEngine::Impl {
                 clear();
                 continue;
             }
+            if (!std::isfinite(mx)) throw std::runtime_error("Depth network: invalid depth map");
             return r;
         }
     }
@@ -221,7 +222,14 @@ DepthEngine& DepthEngine::get() { static auto* e = new DepthEngine; return *e; }
 bool DepthEngine::available() { std::lock_guard<std::mutex> l(p_->m); return p_->load(); }
 std::string DepthEngine::error() { std::lock_guard<std::mutex> l(p_->m); return p_->err; }
 std::string DepthEngine::provider() { std::lock_guard<std::mutex> l(p_->m); return p_->prov; }
-void DepthEngine::unload() { std::lock_guard<std::mutex> l(p_->m); if (p_->ort) p_->clear(); }
+void DepthEngine::unload() {
+    std::lock_guard<std::mutex> l(p_->m);
+    CudaContextKeeper keep;
+    if (!p_->ort) return;
+    p_->clear();
+    p_->skip = 0;                       // a provider that failed, for lack of memory perhaps, gets another chance
+    p_->err.clear();
+}
 
 void DepthEngine::inputSize(int level, double aspect, int& w, int& h) {
     static const int kArea[] = {364, 518, 700, 518};
@@ -260,6 +268,7 @@ static void boxBlur(std::vector<float>& v, int w, int h, int r) {
 
 DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
     std::lock_guard<std::mutex> l(p_->m);
+    CudaContextKeeper keep;
     if (!p_->load()) throw std::runtime_error("Depth network: " + p_->err);
     // Linear working space -> something that looks like an sRGB photograph, which is what the
     // network was trained on. Dark scenes are lifted, highlights rolled off.
@@ -303,9 +312,11 @@ DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace
     int tw = w / 2, th = h / 2;
     DepthMap global = crop(0, 0, tw, th, 2), base = resize(global, w, h);
     std::vector<float> sum(n, 0.0f), wsum(n, 0.0f);
-    for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
-        int x0 = i * (w - tw) / 2, y0 = j * (h - th) / 2;
-        DepthMap t = crop(x0, y0, tw, th, 1);
+    std::vector<DepthMap> tiles;
+    for (int k = 0; k < 9; k++) tiles.push_back(crop(k % 3 * (w - tw) / 2, k / 3 * (h - th) / 2, tw, th, 1));
+    parallelFor(9, [&](int tile) {
+        int x0 = tile % 3 * (w - tw) / 2, y0 = tile / 3 * (h - th) / 2;
+        DepthMap& t = tiles[tile];
         double a = 1, b = 0;
         for (int it = 0; it < 5; it++) { // robust scale and shift
             double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, e2 = 0;
@@ -323,7 +334,7 @@ DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace
             if (std::fabs(det) < 1e-9 * sw * sw) { a = 0; b = sy / sw; break; }
             a = (sw * sxy - sx * sy) / det; b = (sy * sxx - sx * sxy) / det;
         }
-        if (a <= 0) continue; // a featureless tile has nothing to add
+        if (a <= 0) { t.v.clear(); return; } // a featureless tile has nothing to add
         // A tile cannot know how far a sky or a wall is, only its detail counts: remove
         // broad disagreement with the global map.
         std::vector<float> off(t.v.size());
@@ -334,6 +345,11 @@ DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace
         }
         for (int k = 0; k < 2; k++) boxBlur(off, tw, th, tw / 24);
         for (size_t q = 0; q < off.size(); q++) t.v[q] -= off[q];
+    });
+    for (int tile = 0; tile < 9; tile++) {
+        int x0 = tile % 3 * (w - tw) / 2, y0 = tile / 3 * (h - th) / 2;
+        const DepthMap& t = tiles[tile];
+        if (t.empty()) continue;
         for (int y = 0; y < th; y++) for (int x = 0; x < tw; x++) {
             float ex = std::min(x + 1, tw - x) / (0.25f * tw), ey = std::min(y + 1, th - y) / (0.25f * th);
             float k = std::min(ex, 1.0f) * std::min(ey, 1.0f);

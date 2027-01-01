@@ -394,6 +394,26 @@ static void selftest() {
     renderFrame(3);
     double worst = 0; diff(S.out, source(3), &worst);
     std::printf("%s everything at zero leaves the picture alone (worst %.1e)\n", worst < 2e-4 ? "ok  " : "FAIL", worst); bad += worst >= 2e-4;
+    // one broken pixel in a float source must stay one broken pixel
+    setParam("airLum", 1); setParam("haloLum", 1); setParam("density", 1);
+    for (float evil : {NAN, INFINITY, -INFINITY}) {
+        S.gpu = nullptr; S.cache.clear();
+        renderFrame(3);
+        auto clean = S.out;
+        auto& in = const_cast<std::vector<float>&>(source(3));
+        const size_t at = ((size_t)60 * S.W + 90) * 4;
+        in[at] = evil;
+        for (Gpu* b : {(Gpu*)nullptr, g}) {
+            S.gpu = b;
+            renderFrame(3);
+            size_t broken = 0, off = 0;
+            for (size_t i = 0; i < S.out.size(); i++) { broken += !std::isfinite(S.out[i]); off += std::fabs(S.out[i] - clean[i]) > 0.05; }
+            const bool ok = !broken && off < S.out.size() / 50;
+            std::printf("%s a source pixel of %g does not spread (%zu values broken, %zu changed)%s\n", ok ? "ok  " : "FAIL", evil, broken, off, b ? (" on " + S.gpuName).c_str() : "");
+            bad += !ok;
+        }
+    }
+    S.gpu = g; S.cache.clear();
     need(S.fetched == S.released, "all images released");
     need(!bad, "scattering cases");
 
@@ -456,6 +476,7 @@ int main(int argc, char** argv) {
         else if (a == "--press") { std::string b = next(); setParam(b, 0); std::printf("status: %s\n", fx.params["status"].s.c_str()); }
         else if (a == "--bench") bench = std::stoi(next());
         else if (a == "--out") { double ms = renderFrame(frame); for (int q = 0; q < bench; q++) ms = std::min(ms, renderFrame(frame)); std::printf("frame %d: %.0f ms\n", frame, ms); writePpm(next()); }
+        else if (a == "--raw") { renderFrame(frame); std::ofstream(next(), std::ios::binary).write((const char*)S.out.data(), (std::streamsize)(S.out.size() * 4)); } // RGBA floats, bottom row first
         else { std::printf("unknown option %s\n", a.c_str()); return 2; }
     }
     if (self) { if (!ready) openGpu(); selftest(); }

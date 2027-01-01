@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <list>
 #include <map>
 #include <mutex>
@@ -233,18 +234,41 @@ using DepthPtr = std::shared_ptr<const DepthMap>;
 
 // Depth of recently seen pictures, so that moving a slider does not run the network again.
 DepthPtr estimateCached(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
-    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)(&cs - kColorSpaces) * 104729;
+    uint64_t key = 1469598103934665603ull ^ (uint64_t)level * 7919 ^ (uint64_t)(&cs - kColorSpaces) * 104729 ^ (uint64_t)w << 40 ^ (uint64_t)h << 20;
     for (size_t i = 0; i < (size_t)w * h * 4; i += 3) { uint32_t v; std::memcpy(&v, rgba + i, 4); key = (key ^ (v >> 6)) * 1099511628211ull; }
-    static std::mutex m;
+    static std::mutex m, working;
     static auto* seen = new std::list<std::pair<uint64_t, DepthPtr>>;
-    {
+    auto find = [&]() -> DepthPtr {
         std::lock_guard<std::mutex> l(m);
         for (auto& e : *seen) if (e.first == key) return e.second;
-    }
+        return nullptr;
+    };
+    if (auto d = find()) return d;
+    std::lock_guard<std::mutex> one(working); // another render may be estimating this very picture
+    if (auto d = find()) return d;
     auto d = std::make_shared<DepthMap>(DepthEngine::get().estimate(rgba, w, h, cs, level));
     std::lock_guard<std::mutex> l(m);
     seen->push_front({key, d});
     if (seen->size() > 12) seen->pop_back();
+    return d;
+}
+
+// alignDepth, remembering recent results: playback needs each frame five times for the temporal
+// average, and a slider move needs the same five frames again.
+DepthPtr alignedCached(const ScenePtr& sc, int frame, const DepthPtr& raw) {
+    struct Item { std::weak_ptr<const Scene> sc; std::weak_ptr<const DepthMap> raw; DepthPtr map; };
+    static std::mutex m;
+    static auto* recent = new std::list<Item>;
+    {
+        std::lock_guard<std::mutex> l(m);
+        recent->remove_if([](const Item& i) { return i.sc.expired() || i.raw.expired(); });
+        for (auto it = recent->begin(); it != recent->end(); ++it)
+            if (it->raw.lock() == raw && it->sc.lock() == sc) { recent->splice(recent->begin(), *recent, it); return it->map; }
+    }
+    auto d = std::make_shared<DepthMap>(alignDepth(*sc, frame, *raw));
+    std::lock_guard<std::mutex> l(m);
+    recent->push_front({sc, raw, d});
+    if (recent->size() > 12) recent->pop_back();
     return d;
 }
 
@@ -282,16 +306,16 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
     }
     f.hasAlign = true;
     if (!inScene) { normaliseDepth(*d, f.a, f.b); f.depth = d; return f; }
-    auto centre = std::make_shared<DepthMap>(alignDepth(*sc, frame, *d));
+    DepthPtr centre = alignedCached(sc, frame, d);
     f.depth = centre;                   // a = 1, b = 0
     if (s.deflicker <= 0) return f;
 
     // temporal average of the aligned maps, rejecting what moved
-    struct Near { DepthMap m; float w; };
+    struct Near { DepthPtr m; float w; };
     std::vector<Near> near;
     for (int k : {-2, -1, 1, 2}) {
         DepthPtr m = sc->has(frame + k) ? SceneCache::loadDepth(id, frame + k) : nullptr;
-        if (m && m->w == d->w && m->h == d->h) near.push_back({alignDepth(*sc, frame + k, *m), (float)std::pow(s.deflicker, std::abs(k))});
+        if (m && m->w == d->w && m->h == d->h) near.push_back({alignedCached(sc, frame + k, m), (float)std::pow(s.deflicker, std::abs(k))});
     }
     auto out = std::make_shared<DepthMap>(*centre);
     float it = (float)(1 / std::max(s.deflickerThreshold, 1e-3));
@@ -299,7 +323,7 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
         for (size_t i = (size_t)y0 * d->w; i < (size_t)y1 * d->w; i++) {
             float c = centre->v[i], sum = c, ws = 1;
             for (auto& n : near) {
-                float v = n.m.v[i], e = (v - c) * it, w = n.w * std::max(0.0f, 1 - e * e);
+                float v = n.m->v[i], e = (v - c) * it, w = n.w * std::max(0.0f, 1 - e * e);
                 sum += w * v; ws += w;
             }
             out->v[i] = sum / ws;
@@ -396,6 +420,8 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
     int repeats = 0;
     double aspect = 1;
     try {
+        // The network and the tracker work on one frame while the host delivers the next.
+        std::future<void> working;      // its destructor waits, also when something below throws
         for (int f = first; f <= last; f++) {
             if (gFx->abort && gFx->abort(fx)) throw std::runtime_error("cancelled");
             if (!progress.step(0.95 * (f - first) / count)) throw std::runtime_error("cancelled");
@@ -422,8 +448,6 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
             int nw, nh;
             DepthEngine::inputSize(s.depthModelSize, aspect, nw, nh);
             auto net = fit(nw, nh);
-            DepthMap d = DepthEngine::get().estimate((const float*)net->native, nw, nh, cs, s.depthModelSize);
-            if (!SceneCache::saveDepth(id, f, d)) throw std::runtime_error("cannot write to " + SceneCache::root());
 
             const int tw = 512, th = std::clamp((int)std::lround(512 / aspect), 96, 768);
             auto g = fit(tw, th);
@@ -452,8 +476,14 @@ std::string analyze(OfxImageEffectHandle fx, double time) {
                     }
                 });
             }
-            builder->addFrame(gray, tw, th, d, color, gw, gh);
+            if (working.valid()) working.get();
+            working = std::async(std::launch::async, [&, f, nw, nh, net, tw, th, gw, gh, gray = std::move(gray), color = std::move(color)] {
+                DepthMap d = DepthEngine::get().estimate((const float*)net->native, nw, nh, cs, s.depthModelSize);
+                if (!SceneCache::saveDepth(id, f, d)) throw std::runtime_error("cannot write to " + SceneCache::root());
+                builder->addFrame(gray, tw, th, d, color, gw, gh);
+            });
         }
+        if (working.valid()) working.get();
         progress.step(0.96);
         Motion m = (Motion)std::clamp(readInt(fx, "motion", time, 0), 0, 2);
         Scene sc = builder->solve(m, s.fov, s.depthRange);
@@ -594,7 +624,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
             gProgress = (const OfxProgressSuiteV1*)gHost->fetchSuite(gHost->host, kOfxProgressSuite, 1);
             return gFx && gProp && gParam ? kOfxStatOK : kOfxStatErrMissingHostFeature;
         }
-        if (!std::strcmp(action, kOfxActionUnload)) { DepthEngine::get().unload(); return kOfxStatOK; }
+        if (!std::strcmp(action, kOfxActionUnload)) { DepthEngine::get().unload(); stopWorkers(); return kOfxStatOK; }
         if (!std::strcmp(action, kOfxActionDescribe)) return describe(fx);
         if (!std::strcmp(action, kOfxImageEffectActionDescribeInContext)) return describeInContext(fx);
         if (!std::strcmp(action, kOfxActionCreateInstance)) { refreshUi(fx, 0); return kOfxStatOK; }

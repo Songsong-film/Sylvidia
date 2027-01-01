@@ -24,6 +24,7 @@ typedef struct CUstream_st* CUstream;
 
 struct Api {
     CUresult (CU_CALL *ctxGetCurrent)(CUcontext*);
+    CUresult (CU_CALL *ctxSetCurrent)(CUcontext);
     CUresult (CU_CALL *moduleLoadDataEx)(CUmodule*, const void*, unsigned, int*, void**);
     CUresult (CU_CALL *moduleGetFunction)(CUfunction*, CUmodule, const char*);
     CUresult (CU_CALL *memAlloc)(CUdeviceptr*, size_t);
@@ -51,6 +52,7 @@ const Api& api() {
             if (!fn) r.ok = false;
         };
         get(r.ctxGetCurrent, "cuCtxGetCurrent");
+        get(r.ctxSetCurrent, "cuCtxSetCurrent");
         get(r.moduleLoadDataEx, "cuModuleLoadDataEx");
         get(r.moduleGetFunction, "cuModuleGetFunction");
         get(r.memAlloc, "cuMemAlloc_v2");
@@ -86,6 +88,7 @@ class CudaBackend : public Backend {
     Key key_;
     Program* prog_ = nullptr;
     BufferPtr params_;
+    bool drained_ = false;              // nothing was queued since the last wait
 
     Program& program() {
         if (prog_) return *prog_;
@@ -127,13 +130,18 @@ public:
         b->ptr = (CUdeviceptr)(uintptr_t)p;
         return b;
     }
-    // The synchronous copies do not order themselves after the stream, so drain it first.
+    // The synchronous copies do not order themselves after the stream, so drain it first. The
+    // asynchronous copy is no way around it: it may still read our memory after it has returned.
+    void drain() {
+        if (!drained_) check(api().streamSync(key_.second), "cuStreamSynchronize");
+        drained_ = true;
+    }
     void upload(const BufferPtr& d, const float* s, size_t n) override {
-        check(api().streamSync(key_.second), "cuStreamSynchronize");
+        drain();
         check(api().memcpyHtoD(ptr(d), s, n * sizeof(float)), "cuMemcpyHtoD");
     }
     void download(const BufferPtr& s, float* d, size_t n) override {
-        check(api().streamSync(key_.second), "cuStreamSynchronize");
+        drain();
         check(api().memcpyDtoH(d, ptr(s), n * sizeof(float)), "cuMemcpyDtoH");
     }
     void setParams(const SyParams& p) override {
@@ -148,6 +156,7 @@ public:
         a[7] = ptr(out);
         a[8] = ptr(params_);
         SyPass q = pass;
+        drained_ = false;
         void* args[10];
         for (int i = 0; i < 9; i++) args[i] = &a[i];
         args[9] = &q;
@@ -168,9 +177,19 @@ public:
 } // namespace
 
 std::unique_ptr<Backend> makeCudaBackend(void* stream) { return std::unique_ptr<Backend>(new CudaBackend(stream)); }
+CudaContextKeeper::CudaContextKeeper() {
+    CUcontext c = nullptr;
+    if (api().ok && !api().ctxGetCurrent(&c)) ctx_ = c;
+}
+CudaContextKeeper::~CudaContextKeeper() {
+    CUcontext c = nullptr;
+    if (ctx_ && !api().ctxGetCurrent(&c) && c != ctx_) api().ctxSetCurrent((CUcontext)ctx_);
+}
 } // namespace sy
 #else
 namespace sy {
 std::unique_ptr<Backend> makeCudaBackend(void*) { throw std::runtime_error("CUDA is not available on macOS"); }
+CudaContextKeeper::CudaContextKeeper() {}
+CudaContextKeeper::~CudaContextKeeper() {}
 }
 #endif

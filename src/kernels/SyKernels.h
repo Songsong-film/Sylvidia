@@ -11,6 +11,7 @@
   typedef float3 sy_f3;
   typedef float4 sy_f4;
   typedef uint sy_uint;
+  #define SY_BITS(v) as_uint(v)
   #define F3(a,b,c) ((float3)((a),(b),(c)))
   #define F4(a,b,c,d) ((float4)((a),(b),(c),(d)))
 #elif defined(__METAL_VERSION__)
@@ -21,17 +22,18 @@
   typedef float3 sy_f3;
   typedef float4 sy_f4;
   typedef uint sy_uint;
+  #define SY_BITS(v) as_type<uint>(v)
   #define F3(a,b,c) float3((a),(b),(c))
   #define F4(a,b,c,d) float4((a),(b),(c),(d))
 #else
   #if defined(__CUDACC__)
     #define SY_FN static __device__ __forceinline__
   #else
-
     #define SY_FN static inline
   #endif
   #define GL
   typedef unsigned int sy_uint;
+  SY_FN sy_uint SY_BITS(float v) { union { float f; sy_uint u; } b; b.f = v; return b.u; }
   struct sy_f3 { float x, y, z; };
   struct sy_f4 { float x, y, z, w; };
   SY_FN sy_f3 F3(float a, float b, float c) { sy_f3 r; r.x = a; r.y = b; r.z = c; return r; }
@@ -44,7 +46,7 @@
   SY_FN sy_f4 operator*(sy_f4 a, float s) { return F4(a.x * s, a.y * s, a.z * s, a.w * s); }
   #if !defined(__CUDACC__)
     using std::exp; using std::log2; using std::log10; using std::pow; using std::sqrt;
-    using std::atan; using std::floor; using std::fabs; using std::sin; using std::cos;
+    using std::atan; using std::atan2; using std::floor; using std::fabs; using std::sin; using std::cos;
   #endif
 #endif
 
@@ -65,6 +67,14 @@ SY_FN sy_f3 sy_mix3(sy_f3 a, sy_f3 b, float t) { return a + (b - a) * t; }
 SY_FN float sy_smooth(float a, float b, float v) {
     float t = sy_sat((v - a) / sy_max(b - a, 1e-6f));
     return t * t * (3.0f - 2.0f * t);
+}
+// NaN becomes 0 and infinity a very large number. A single such pixel would otherwise spoil
+// everything around it through the diffusion pyramid. Tests the bits, because the GPU compilers
+// may assume that NaN does not exist.
+SY_FN float sy_finite(float v) {
+    sy_uint b = SY_BITS(v);
+    if ((b & 0x7f800000u) == 0x7f800000u) return (b & 0x007fffffu) ? 0.0f : ((b >> 31) ? -1e6f : 1e6f);
+    return sy_clamp(v, -1e6f, 1e6f);
 }
 SY_FN float sy_dot3(sy_f3 a, sy_f3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 SY_FN float sy_len3(sy_f3 a) { return sqrt(sy_dot3(a, a)); }
@@ -142,35 +152,41 @@ SY_FN float sy_encode(int c, float v) {
 
 // ---------------------------------------------------------------- noise
 
-SY_FN sy_uint sy_hash(int x, int y, int z) {
-    sy_uint h = (sy_uint)x * 0x8da6b343u + (sy_uint)y * 0xd8163841u + (sy_uint)z * 0xcb1ab31fu;
+#define SY_HX 0x8da6b343u
+#define SY_HY 0xd8163841u
+#define SY_HZ 0xcb1ab31fu
+#if defined(__OPENCL_VERSION__) || defined(__OPENCL_C_VERSION__) || defined(__METAL_VERSION__) || defined(__CUDACC__)
+  #define sy_floor floor
+#else   // a library call on plain x86-64, and there are dozens per sample
+  SY_FN float sy_floor(float v) { float t = (float)(int)v; return t > v ? t - 1.0f : t; }
+#endif
+SY_FN float sy_hash01(sy_uint h) {
     h = (h ^ (h >> 15)) * 0x2c1b3c6du;
     h = (h ^ (h >> 12)) * 0x297a2d39u;
-    return h ^ (h >> 15);
+    return (float)((h ^ (h >> 15)) & 0xffffffu) * (1.0f / 16777216.0f);
 }
-SY_FN float sy_rnd(int x, int y, int z) { return (float)(sy_hash(x, y, z) & 0xffffffu) * (1.0f / 16777216.0f); }
+SY_FN float sy_rnd(int x, int y, int z) { return sy_hash01((sy_uint)x * SY_HX + (sy_uint)y * SY_HY + (sy_uint)z * SY_HZ); }
 
 SY_FN float sy_noise(sy_f3 p) {
-    float bx = floor(p.x), by = floor(p.y), bz = floor(p.z);
+    float bx = sy_floor(p.x), by = sy_floor(p.y), bz = sy_floor(p.z);
     float fx = p.x - bx, fy = p.y - by, fz = p.z - bz;
     int ix = (int)bx, iy = (int)by, iz = (int)bz;
     float sx = fx * fx * fx * (fx * (fx * 6.0f - 15.0f) + 10.0f);
     float sy = fy * fy * fy * (fy * (fy * 6.0f - 15.0f) + 10.0f);
     float sz = fz * fz * fz * (fz * (fz * 6.0f - 15.0f) + 10.0f);
-    float a = sy_mix(sy_mix(sy_rnd(ix, iy, iz), sy_rnd(ix + 1, iy, iz), sx),
-                     sy_mix(sy_rnd(ix, iy + 1, iz), sy_rnd(ix + 1, iy + 1, iz), sx), sy);
-    float b = sy_mix(sy_mix(sy_rnd(ix, iy, iz + 1), sy_rnd(ix + 1, iy, iz + 1), sx),
-                     sy_mix(sy_rnd(ix, iy + 1, iz + 1), sy_rnd(ix + 1, iy + 1, iz + 1), sx), sy);
+    sy_uint h = (sy_uint)ix * SY_HX + (sy_uint)iy * SY_HY + (sy_uint)iz * SY_HZ, k = h + SY_HZ; // next corner = add a constant
+    float a = sy_mix(sy_mix(sy_hash01(h), sy_hash01(h + SY_HX), sx), sy_mix(sy_hash01(h + SY_HY), sy_hash01(h + SY_HX + SY_HY), sx), sy);
+    float b = sy_mix(sy_mix(sy_hash01(k), sy_hash01(k + SY_HX), sx), sy_mix(sy_hash01(k + SY_HY), sy_hash01(k + SY_HX + SY_HY), sx), sy);
     return sy_mix(a, b, sz);
 }
 
 // Haze density multiplier at a world position, averaging close to one.
 SY_FN float sy_air(GL const SyParams* P, sy_f3 w) {
     // swirl around a vertical axis through the vortex centre
-    float cx = cos(P->vortexAngle), sx = sin(P->vortexAngle);
+    float cx = P->vortexCos, sx = P->vortexSin;
     float dz = w.z - P->vortexZ;
     sy_f3 p = F3(cx * w.x + sx * dz, w.y, cx * dz - sx * w.x);
-    float ca = cos(P->texAngle), sa = sin(P->texAngle);
+    float ca = P->texCos, sa = P->texSin;
     p = F3(ca * p.x - sa * p.y, sa * p.x + ca * p.y, p.z);
     p = p * P->texScale - F3(P->flowX, P->flowY, P->flowZ) + F3(P->texSeed, P->texSeed * 0.37f, P->texSeed * 0.71f);
     float e = P->evolution;
@@ -257,7 +273,8 @@ SY_FN float sy_tau(GL const SyParams* P, float d) {
 SY_FN void sy_b_ingest(SY_ARGS) {
     GL const float* s = i0 + (long)(y + q.offY) * q.strideIn + (x + q.offX) * q.compsIn;
     float a = q.compsIn == 4 ? s[3] : 1.0f;
-    sy_st4(out, q.w, x, y, F4(sy_decode(P->curve, s[0]), sy_decode(P->curve, s[1]), sy_decode(P->curve, s[2]), a));
+    sy_st4(out, q.w, x, y, F4(sy_finite(sy_decode(P->curve, s[0])), sy_finite(sy_decode(P->curve, s[1])),
+                              sy_finite(sy_decode(P->curve, s[2])), sy_finite(a)));
 }
 
 // Host image -> disparity-like single channel (external depth input), resampled
@@ -268,7 +285,7 @@ SY_FN void sy_b_extdepth(SY_ARGS) {
     float v = s[0];
     if (P->extChannel == 0 && q.compsIn >= 3) v = (s[0] + s[1] + s[2]) / 3.0f;
     if (P->extChannel == 2 && q.compsIn == 4) v = s[3];
-    v = sy_sat(v);
+    v = sy_sat(sy_finite(v));
     if (!P->extNearIsWhite) v = 1.0f - v;
     if (!P->extIsDisparity) { // v is linear nearness: turn it into normalised disparity
         float z = P->zNear + (1.0f - v) * (1.0f - P->zNear);
@@ -299,26 +316,35 @@ SY_FN void sy_b_resample(SY_ARGS) {
     sy_st4(out, q.w, x, y, s * (1.0f / sy_max(ws, 1e-6f)));
 }
 
-// Edge-aware upsampling of a network depth map.
-// i0: disparity (aw x ah), i1: linear colour at the same size, i2: full-resolution linear colour
+// Edge-aware upsampling of a network depth map, in two steps.
+// guide: i0 linear colour and i1 disparity at the network's size -> perceptual colour, disparity in w
 SY_FN sy_f3 sy_guide(sy_f3 c) {
     return F3(log2(1.0f + 40.0f * sy_max(c.x, 0.0f)), log2(1.0f + 40.0f * sy_max(c.y, 0.0f)), log2(1.0f + 40.0f * sy_max(c.z, 0.0f)));
 }
+SY_FN void sy_b_guide(SY_ARGS) {
+    sy_f4 c = sy_ld4(i0, q.w, q.h, x, y);
+    sy_f3 g = sy_guide(F3(c.x, c.y, c.z));
+    sy_st4(out, q.w, x, y, F4(g.x, g.y, g.z, i1[y * q.w + x]));
+}
+// refine: i0 result of guide (aw x ah), i1 full-resolution linear colour
 SY_FN void sy_b_refine(SY_ARGS) {
     float fx = ((float)x + 0.5f) / (float)q.w * (float)q.aw - 0.5f;
     float fy = ((float)y + 0.5f) / (float)q.h * (float)q.ah - 0.5f;
     int cx = (int)floor(fx + 0.5f), cy = (int)floor(fy + 0.5f);
-    sy_f4 c4 = sy_ld4(i2, q.w, q.h, x, y);
+    sy_f4 c4 = sy_ld4(i1, q.w, q.h, x, y);
     sy_f3 g = sy_guide(F3(c4.x, c4.y, c4.z));
+    float wx[5];
+    for (int i = -2; i <= 2; i++) { float d = (float)(cx + i) - fx; wx[i + 2] = exp(-d * d * 1.1f); }
     float s = 0.0f, ws = 0.0f;
-    for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
-        float dx = (float)(cx + i) - fx, dy = (float)(cy + j) - fy;
-        float w = exp(-(dx * dx + dy * dy) * 1.1f);
-        sy_f4 l4 = sy_ld4(i1, q.aw, q.ah, cx + i, cy + j);
-        sy_f3 e = sy_guide(F3(l4.x, l4.y, l4.z)) - g;
-        w = w * (exp(-sy_dot3(e, e) * q.f0) + 1e-4f);
-        s += w * sy_ld1(i0, q.aw, q.ah, cx + i, cy + j);
-        ws += w;
+    for (int j = -2; j <= 2; j++) {
+        float d = (float)(cy + j) - fy, wy = exp(-d * d * 1.1f);
+        for (int i = -2; i <= 2; i++) {
+            sy_f4 l = sy_ld4(i0, q.aw, q.ah, cx + i, cy + j);
+            sy_f3 e = F3(l.x, l.y, l.z) - g;
+            float w = wx[i + 2] * wy * (exp(-sy_dot3(e, e) * q.f0) + 1e-4f);
+            s += w * l.w;
+            ws += w;
+        }
     }
     out[y * q.w + x] = s / ws;
 }
@@ -351,7 +377,8 @@ SY_FN void sy_b_depth(SY_ARGS) {
     float t = sy_sat((n - P->nearLimit) / sy_max(P->farLimit - P->nearLimit, 1e-4f));
     int i = (y * q.w + x) * 2;
     out[i] = z;
-    out[i + 1] = pow(sy_max(t, 1e-8f), P->nearFade);
+    t = sy_max(t, 1e-8f);
+    out[i + 1] = P->nearFade == 1.0f ? t : pow(t, P->nearFade);
 }
 
 // Two-channel depth to working resolution. Point sampling keeps edges crisp.
@@ -424,7 +451,7 @@ SY_FN void sy_b_pack(SY_ARGS) {
 // In-scattering from the emitter list, integrated in closed form up to the
 // visible surface: for a ray at distance h from a point light,
 //   integral dt / (h^2 + (t-b)^2) = [atan((t-b)/h)] / h
-// so haze can never leak in front of closer geometry. i0 depth
+// (the difference of the two angles is taken with a single atan2), so haze can never leak in front of closer geometry. i0 depth
 SY_FN void sy_b_emitters(SY_ARGS) {
     float u = ((float)x + 0.5f) / (float)q.w, v = ((float)y + 0.5f) / (float)q.h;
     sy_f3 d = sy_viewdir(P, u, v);
@@ -438,9 +465,9 @@ SY_FN void sy_b_emitters(SY_ARGS) {
         float b = sy_dot3(p, d), pp = sy_dot3(p, p);
         float h2 = sy_max(pp - b * b, 0.0f);
         float h = sqrt(h2 + e->radius * e->radius);
-        float g = (atan((iv.y - b) / h) - atan((iv.x - b) / h)) / h;
+        float g = atan2(h * (iv.y - iv.x), h * h + (iv.y - b) * (iv.x - b)) / h;
         g *= exp(-e->falloff * sqrt(h2));
-        g *= sy_phase(P->phase, b / sy_max(sqrt(pp), 1e-6f));
+        if (P->phase) g *= sy_phase(P->phase, b / sy_max(sqrt(pp), 1e-6f));
         sy_f3 c = F3(e->r, e->g, e->b) * g;
         if (k >= P->virtualIndex) virt = virt + c; else scene = scene + c;
     }
@@ -555,6 +582,7 @@ SY_FN void sy_b_shafts3d(SY_ARGS) {
             }
         }
         if (P->shaftMode == SY_SHAFT_WS_SPOT) c = F3(P->shaftR, P->shaftG, P->shaftB) * open;
+        if (c.x == 0.0f && c.y == 0.0f && c.z == 0.0f) continue; // no light comes this way
         // direction coordinates of the light path, stable under camera motion
         float gob = 1.0f;
         if (P->breakup > 0.0f) {
@@ -581,7 +609,7 @@ SY_FN void sy_b_denoise(SY_ARGS) {
     for (int k = -3; k <= 3; k++) {
         int sx = q.axis == 0 ? x + k * q.radius : x, sy = q.axis == 0 ? y : y + k * q.radius;
         float dz = (sy_ldz(i1, q.w, q.h, sx, sy, 0) - z) / sy_max(z, 1e-4f);
-        float w = exp(-(float)(k * k) * 0.14f) * exp(-dz * dz * 200.0f);
+        float w = exp(-(float)(k * k) * 0.14f - dz * dz * 200.0f);
         s = s + sy_ld4(i0, q.w, q.h, sx, sy) * w;
         ws += w;
     }
@@ -637,20 +665,24 @@ SY_FN void sy_b_blit(SY_ARGS) {
     if (q.compsOut == 4) o[3] = c.w;
 }
 
-// Working resolution -> pixel, weighting the four neighbours by depth agreement
-SY_FN sy_f4 sy_jointup(GL const float* p, GL const float* zl, int w, int h, float u, float v, float z) {
+// Working resolution -> pixel: weights of the four neighbours by distance and depth agreement
+SY_FN sy_f4 sy_jointweights(GL const float* zl, int w, int h, float u, float v, float z) {
     float fx = u * (float)w - 0.5f, fy = v * (float)h - 0.5f;
     float bx = floor(fx), by = floor(fy), tx = fx - bx, ty = fy - by;
     int ix = (int)bx, iy = (int)by;
-    sy_f4 s = F4(0.0f, 0.0f, 0.0f, 0.0f);
-    float ws = 0.0f;
-    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+    float k[4], ws = 0.0f;
+    for (int n = 0; n < 4; n++) {
+        int i = n & 1, j = n >> 1;
         float dz = (sy_ldz(zl, w, h, ix + i, iy + j, 0) - z) / sy_max(z, 1e-4f);
-        float k = ((i ? tx : 1.0f - tx) * (j ? ty : 1.0f - ty) + 1e-3f) * (exp(-dz * dz * 400.0f) + 1e-4f);
-        s = s + sy_ld4(p, w, h, ix + i, iy + j) * k;
-        ws += k;
+        k[n] = ((i ? tx : 1.0f - tx) * (j ? ty : 1.0f - ty) + 1e-3f) * (exp(-dz * dz * 400.0f) + 1e-4f);
+        ws += k[n];
     }
-    return s * (1.0f / ws);
+    return F4(k[0], k[1], k[2], k[3]) * (1.0f / ws);
+}
+SY_FN sy_f4 sy_jointup(GL const float* p, int w, int h, float u, float v, sy_f4 k) {
+    int ix = (int)floor(u * (float)w - 0.5f), iy = (int)floor(v * (float)h - 0.5f);
+    return sy_ld4(p, w, h, ix, iy) * k.x + sy_ld4(p, w, h, ix + 1, iy) * k.y
+         + sy_ld4(p, w, h, ix, iy + 1) * k.z + sy_ld4(p, w, h, ix + 1, iy + 1) * k.w;
 }
 
 // Final assembly.
@@ -690,9 +722,11 @@ SY_FN void sy_b_composite(SY_ARGS) {
     } else if (view == SY_VIEW_INPUT) {
         res = c;
     } else {
-        sy_f4 air = sy_jointup(i2, i5, q.aw, q.ah, u, v, z);
+        sy_f4 jw = sy_jointweights(i5, q.aw, q.ah, u, v, z);
+        sy_f4 air = sy_jointup(i2, q.aw, q.ah, u, v, jw);
         sy_f4 hal = sy_bilin4(i3, q.aw, q.ah, u, v);
-        sy_f4 sh = sy_jointup(i4, i5, q.aw, q.ah, u, v, z);
+        sy_f4 sh = F4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (P->shaftMode != SY_SHAFT_OFF) sh = sy_jointup(i4, q.aw, q.ah, u, v, jw);
         float tau = sy_tau(P, z01) * air.w;
         float haze = 1.0f - exp(-tau);
         sy_f3 a = F3(air.x, air.y, air.z);
@@ -730,7 +764,7 @@ SY_FN void sy_b_composite(SY_ARGS) {
 
 // ---------------------------------------------------------------- entry points
 
-#define SY_KERNEL_LIST(X) X(ingest) X(extdepth) X(resample) X(refine) X(morph) X(gauss) X(depth) X(depthdown) \
+#define SY_KERNEL_LIST(X) X(ingest) X(extdepth) X(resample) X(guide) X(refine) X(morph) X(gauss) X(depth) X(depthdown) \
     X(extract) X(down) X(up) X(air) X(pack) X(emitters) X(shafts2d) X(shafts3d) X(denoise) X(dust) X(blit) X(composite)
 
 #define SY_CALL(N) sy_b_##N(i0, i1, i2, i3, i4, i5, i6, out, P, q, x, y)

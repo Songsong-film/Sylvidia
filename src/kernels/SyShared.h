@@ -86,8 +86,8 @@ typedef struct SyParams {
     // air texture
     float texStrength, texPivot, texScale;
     float texTurbulence, texFilament, texVorticity;
-    float texAngle, texNearFade, texSeed;
-    float flowX, flowY, flowZ, vortexAngle, vortexZ, evolution;
+    float texCos, texSin, texNearFade, texSeed;
+    float flowX, flowY, flowZ, vortexCos, vortexSin, vortexZ, evolution;
     // shafts
     int shaftMode;
     float shaftGain, shaftLength, shaftDecay, shaftSpread;

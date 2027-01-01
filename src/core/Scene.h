@@ -97,6 +97,7 @@ private:
 
 class SceneCache {
 public:
+    static constexpr size_t kSceneMemory = 512u << 20;  // analysed scenes kept in memory, bytes
     static std::string root();                          // SYLVIDIA_CACHE or the per-user cache folder
     static std::string newId();
     static bool saveDepth(const std::string& id, int frame, const DepthMap& d);
