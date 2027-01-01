@@ -7,6 +7,7 @@
 //     This is also what removes depth flicker over the whole clip
 //  4. landmarks and poses are refined together by sliding-window bundle adjustment
 //  5. field of view and depth range are picked by the lowest reprojection error
+#include "DepthFill.h"
 #include "Scene.h"
 
 #include <algorithm>
@@ -201,6 +202,9 @@ void SceneBuilder::addFrame(const std::vector<float>& gray, int w, int h, const 
     normaliseDepth(depth, na, nb);
     norm_.push_back({na, nb});
     float spread = na > 0 ? 1.0f / na : 1.0f;
+    thumb_.emplace_back();
+    for (int y = 0; y < kThumbH; y++) for (int x = 0; x < kThumbW; x++)
+        thumb_.back()[(size_t)y * kThumbW + x] = at(depth.v, depth.w, depth.h, (x + 0.5f) / kThumbW * depth.w - 0.5f, (y + 0.5f) / kThumbH * depth.h - 0.5f);
 
     auto observe = [&](float x, float y) {
         float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
@@ -269,6 +273,7 @@ void SceneBuilder::addFrame(const std::vector<float>& gray, int w, int h, const 
         live_.push_back((int)tracks_.size());
         tracks_.push_back({f, {observe((float)c.x, (float)c.y)}, cutPatch(g, w, h, (float)c.x, (float)c.y)});
     }
+    watchBlocks(cur[1], w / 2, h / 2);
     prev_ = std::move(cur);
 
     if (wantsColor(f) && !color.empty()) {
@@ -291,10 +296,11 @@ struct SceneBuilder::Solution {
     std::vector<std::array<double, 2>> align;
     std::vector<std::vector<Sample>> samples;
     double cost = 1e30, medianErr = 0;
+    std::vector<double> error;                              // of each track, median over its frames
 };
 
 SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, bool still, bool refine,
-                                           const std::vector<std::array<double, 2>>* guess) const {
+                                           const std::vector<std::array<double, 2>>* guess, bool turnOnly) const {
     const double tx = std::tan(fov * M_PI / 360), ty = tx / aspect_, k = range - 1; // 1/zNear - 1
     std::vector<int> fr;
     for (int f = 0; f < n_; f += step) fr.push_back(f);
@@ -352,7 +358,7 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
             }
             if (errs.size() < 8) return p;
             double damp = anchor ? 1e-4 : 1e-7;
-            for (int a1 = 0; a1 < 6; a1++) { A[a1][a1] += damp * (a1 < 3 ? 1 : 1); for (int b1 = a1 + 1; b1 < 6; b1++) A[a1][b1] = A[b1][a1]; }
+            for (int a1 = 0; a1 < 6; a1++) { A[a1][a1] += a1 >= 3 && turnOnly ? 1e12 : damp; for (int b1 = a1 + 1; b1 < 6; b1++) A[a1][b1] = A[b1][a1]; }
             double x[6];
             if (!solve6(A, g, x)) break;
             p.R = mul3(p.R, expRot({x[0], x[1], x[2]}));
@@ -445,7 +451,7 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
             if (nv <= 0) return;
             std::vector<int> pts;
             for (size_t t = 0; t < mark.size(); t++) {
-                if (!mark[t].init) continue;
+                if (!mark[t].init || seen[t].empty() || seen[t].back() < lo || seen[t].front() >= hi) continue;
                 int c = 0;
                 for (int i : seen[t]) c += i >= lo && i < hi;
                 if (c >= 2) pts.push_back((int)t);
@@ -563,7 +569,7 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
                     errs.insert(errs.end(), sum[k].errs.begin(), sum[k].errs.end());
                 }
                 if (it == 0) { scale = std::clamp(2 * median(errs), 0.0004, 0.004); current = evaluate(); }
-                for (int q = 0; q < D; q++) H[(size_t)q * D + q] = H[(size_t)q * D + q] * (1 + lambda) + 1e-8;
+                for (int q = 0; q < D; q++) H[(size_t)q * D + q] = H[(size_t)q * D + q] * (1 + lambda) + (q % 6 >= 3 && turnOnly ? 1e12 : 1e-8);
                 std::vector<double> x(D);
                 bool ok = true;
                 for (int i = 0; i < D && ok; i++) { // in-place Cholesky, lower
@@ -649,6 +655,15 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
         cost += std::min(e, 0.01);
     }
     S.cost = errs.empty() ? 0 : cost / errs.size();
+    if (turnOnly) {
+        std::vector<std::vector<double>> each(mark.size());
+        for (int i = 0; i < m; i++) for (int t : vis[i]) {
+            double u, v, z;
+            if (mark[t].init && mark[t].frame != i && project(S.pose[i], mark[t].X, u, v, z)) each[t].push_back(std::hypot(u - ob(t, i).x, (v - ob(t, i).y) / aspect_));
+        }
+        S.error.assign(mark.size(), 1.0);
+        for (size_t t = 0; t < mark.size(); t++) if (!each[t].empty()) S.error[t] = median(each[t]);
+    }
     S.medianErr = median(errs);
     if (refine && step == 1) {
         S.samples.resize(m);
@@ -662,23 +677,115 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
     return S;
 }
 
+// Is there enough structure above the noise to measure a shift to a tenth of a pixel?
+static bool readable(double texture, double n, double noise) { const double real = texture - n * noise / 2; return real > 0.3 * texture && noise < 0.01 * real; }
+
+// Shift of each block of the picture since the first frame. Blocks are large, so that this works in
+// dark and grainy places where no corner can be tracked.
+void SceneBuilder::watchBlocks(const std::vector<float>& pic, int w, int h) {
+    if (start_.empty()) { start_ = pic; blocks_.assign(kBlocksX * kBlocksY, {}); return; }
+    const int bw = w / kBlocksX, bh = h / kBlocksY;
+    parallelRows(kBlocksY * 8, [&](int r0, int r1) { // blocks of eight rows: one row of blocks each
+        for (int r = r0 / 8; r < (r1 + 7) / 8; r++) for (int c = 0; c < kBlocksX; c++) {
+            double xx = 0, xy = 0, yy = 0, n = 0, dx = 0, dy = 0, noise = 0;
+            for (int pass = 0; pass < 3; pass++) {
+                double sg[2] = {}, sr = 0, srr = 0, gr[2] = {};
+                xx = xy = yy = n = 0;
+                for (int y = std::max(1, r * bh); y < std::min(h - 1, (r + 1) * bh); y++) for (int x = std::max(1, c * bw); x < std::min(w - 1, (c + 1) * bw); x++) {
+                    const float* a = &start_[(size_t)y * w + x];
+                    const double gx = 0.5 * (a[1] - a[-1]), gy = 0.5 * (a[w] - a[-w]), e = *a - at(pic, w, h, x + (float)dx, y + (float)dy);
+                    xx += gx * gx; xy += gx * gy; yy += gy * gy; n++;
+                    sg[0] += gx; sg[1] += gy; sr += e; srr += e * e; gr[0] += gx * e; gr[1] += gy * e;
+                }
+                xx -= sg[0] * sg[0] / n; xy -= sg[0] * sg[1] / n; yy -= sg[1] * sg[1] / n; // the light may change
+                gr[0] -= sg[0] * sr / n; gr[1] -= sg[1] * sr / n;
+                noise = std::max(1e-9, (srr - sr * sr / n) / n / 2);
+                const double det = xx * yy - xy * xy;
+                if (pass == 2 || !(det > 1e-12)) break;
+                dx = std::clamp(dx + (yy * gr[0] - xy * gr[1]) / det, -3.0, 3.0);
+                dy = std::clamp(dy + (xx * gr[1] - xy * gr[0]) / det, -3.0, 3.0);
+            }
+            // Noise adds to the gradients and makes shifts look smaller than they are
+            const double weak = 0.5 * (xx + yy - std::sqrt((xx - yy) * (xx - yy) + 4 * xy * xy)), real = weak - n * noise / 2;
+            Block& b = blocks_[(size_t)r * kBlocksX + c];
+            b.texture = weak;
+            b.noise = std::min(b.noise, noise);
+            if (readable(weak, n, noise)) b.calm += std::hypot(dx, dy) * weak / real < 0.3 * w / 256.0;
+        }
+    });
+}
+
+bool SceneBuilder::standsStill() const {
+    std::vector<double> moved;
+    for (auto& tr : tracks_) {
+        double far = 0;
+        for (auto& o : tr.obs) far = std::max(far, (double)std::hypot(o.x - tr.obs[0].x, (o.y - tr.obs[0].y) / aspect_));
+        if (tr.obs.size() > 1) moved.push_back(far);
+    }
+    if (moved.empty() || median(moved) < 0.001) return true;
+    int cells = 0, still = 0;
+    for (auto& b : blocks_) {
+        if (!readable(b.texture, double(w_ / 2 / kBlocksX) * (h_ / 2 / kBlocksY), b.noise)) continue;
+        cells++;
+        still += b.calm * 10 > (n_ - 1) * 6;
+    }
+    return still >= 6 && still > 0.25 * cells;
+}
+
+// A camera that only turns moves near and far alike. When much of the picture, near things included, fits
+// that, whatever does not is something moving by itself and no reason to look for a path through the scene.
+bool SceneBuilder::onlyTurns(double fov) const {
+    const Solution s = run(fov, 12, 1, false, false, nullptr, true);
+    int seen[kBlocksX * kBlocksY] = {}, fits[kBlocksX * kBlocksY] = {};
+    int all = 0, near = 0;
+    for (size_t t = 0; t < tracks_.size(); t++) {
+        const Track& tr = tracks_[t];
+        if ((int)tr.obs.size() < std::min(n_, 12)) continue;
+        const Obs& o = tr.obs[0];
+        const int c = std::clamp((int)(o.y * kBlocksY), 0, kBlocksY - 1) * kBlocksX + std::clamp((int)(o.x * kBlocksX), 0, kBlocksX - 1);
+        seen[c]++;
+        if (s.error[t] > 0.001) continue;
+        fits[c]++; all++;
+        near += norm_[tr.start][0] * o.d + norm_[tr.start][1] > 0.3;
+    }
+    int cells = 0, good = 0;
+    for (int c = 0; c < kBlocksX * kBlocksY; c++) { cells += seen[c] > 0; good += seen[c] && fits[c] * 2 > seen[c]; }
+    return good >= 6 && good > 0.4 * cells && near > 0.2 * all;
+}
+
+// With the camera in place every frame shows the same surroundings, so the whole picture can bring the
+// depth maps to one scale. Landmarks would do this badly where there are few of them.
+std::vector<std::array<double, 2>> SceneBuilder::stillAlign() const {
+    std::vector<std::array<double, 2>> out{{norm_[0][0], norm_[0][1]}};
+    auto scene = thumb_[0];                             // running mean of what was fitted so far
+    for (float& v : scene) v = norm_[0][0] * v + norm_[0][1];
+    for (int f = 1; f < n_; f++) {
+        std::vector<std::array<float, 3>> p;
+        for (size_t i = 0; i < scene.size(); i++) p.push_back({thumb_[f][i], scene[i], 1});
+        float s, o;
+        if (fitDepth(p, 0.04, norm_[f][0], s, o)) out.push_back({s, o}); else out.push_back({norm_[f][0], norm_[f][1]});
+        const float rate = std::max(1.0f / (f + 1), 0.02f);
+        for (size_t i = 0; i < scene.size(); i++) {
+            const float e = (float)(out[f][0] * thumb_[f][i] + out[f][1]) - scene[i];
+            scene[i] += rate * e / (1 + (e / 0.1f) * (e / 0.1f));
+        }
+    }
+    return out;
+}
+
 Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     Scene sc;
     sc.first = first_;
     sc.aspect = aspect_;
     if (!n_) return sc;
     bool still = motion == Motion::Static;
-    if (!still) { // without movement in the picture there is nothing to learn about the lens or the path
-        std::vector<double> moved;
-        for (auto& tr : tracks_) {
-            double far = 0;
-            for (auto& o : tr.obs) far = std::max(far, (double)std::hypot(o.x - tr.obs[0].x, (o.y - tr.obs[0].y) / aspect_));
-            if (tr.obs.size() > 1) moved.push_back(far);
-        }
-        still = moved.empty() || median(moved) < 0.001;
-    }
+    // Without movement in the picture there is nothing to learn about the lens or the path. What moves
+    // in front of a camera on a tripod must not be taken for a path either: a camera that moves leaves no
+    // large part of the picture in place.
+    if (!still) still = standsStill();
     double bf = fov > 0 ? fov : 50, br = range > 0 ? range : 12;
-    if (!still && n_ > 2 && (fov <= 0 || range <= 0)) {
+    const bool turns = !still && onlyTurns(bf);
+    if (!still && !turns && n_ > 2 && (fov <= 0 || range <= 0)) {
         int step = std::max(1, n_ / 24);
         std::vector<std::pair<double, double>> cand;
         for (double f : {20.0, 28.0, 38.0, 50.0, 64.0, 80.0}) for (double r : {2.5, 4.0, 7.0, 12.0, 25.0, 60.0})
@@ -701,7 +808,9 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
         if (c2[b2] < cost[best]) { cand[best] = near[b2]; cost[best] = c2[b2]; }
         if (cost[best] < base * 0.93) { bf = cand[best].first; br = cand[best].second; } // otherwise motion says nothing about the lens
     }
-    Solution s = run(bf, br, 1, still, true);
+    std::vector<std::array<double, 2>> aligned;
+    if (still) aligned = stillAlign();
+    Solution s = run(bf, br, 1, still, true, still ? &aligned : nullptr, turns);
     // Inverse depth of the nearest and the farthest surface, in the units of the solve
     auto extent = [&](double& near, double& far) {
         std::vector<float> inv;
@@ -716,7 +825,7 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     // The first guess of the range pulls on the points through the network depth. Solve again
     // from what the motion showed until guess and result agree.
     double near = 1, far = 1;
-    bool measured = !still && extent(near, far);
+    bool measured = !still && !turns && extent(near, far);
     auto rescale = [&](double nr) {      // farthest surface at 1, disparity over 0..1
         for (auto& ab : s.align) ab = {ab[0] * (br - 1) / far / (nr - 1), ((ab[1] * (br - 1) + 1) / far - 1) / (nr - 1)};
         for (auto& p : s.pose) for (auto& v : p.t) v *= far;

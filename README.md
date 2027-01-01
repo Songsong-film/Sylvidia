@@ -1,4 +1,4 @@
-# Sylvidia 0.1.3 Beta
+# Sylvidia 0.1.4 Beta
 
 DaVinci Resolve용 3D Light Scattering OpenFX 플러그인입니다. 장면의 깊이와 카메라 움직임을 분석해서, 빛의 산란(헤이즈), 빛줄기, 가상 조명, 먼지를 화면이 아니라 장면 공간에 놓습니다.
 
@@ -30,7 +30,7 @@ DaVinci Resolve용 3D Light Scattering OpenFX 플러그인입니다. 장면의 �
 ## 사용 순서
 
 1. Color 페이지의 노드에 **Sylvidia**를 넣고 **Color Space**를 그 노드에 들어오는 영상의 색공간으로 맞춥니다. 기본값은 Rec.709 Gamma 2.4입니다.
-2. **Analyze Scene**을 누릅니다. 클립 전체의 깊이, 카메라 경로, 포인트 클라우드를 계산해서 디스크에 저장합니다.
+2. **Analyze Scene**을 누릅니다. 타임라인에서 쓴 구간의 깊이, 카메라 경로, 포인트 클라우드를 계산해서 디스크에 저장합니다.
    누르기 전에도 현재 프레임 기준으로 미리 볼 수 있습니다.
 3. **Display**를 `Light Sources`로 바꾸고 **Light Source Threshold**로 빛나는 부분만 남깁니다. 광원이 없는 장면은 **Motivation**을 `Ambient`로 둡니다.
 4. **Density**, **Airlight Luminance / Falloff**로 헤이즈를 잡고, 필요하면 Volumetric Light, Virtual Light, Air Texture, Dust를 더합니다.
@@ -62,7 +62,7 @@ Resolve의 Depth Map처럼 외부에서 만든 깊이를 쓰려면 노드에 OFX
 - 깊이는 한 대의 카메라 영상에서 추정한 상대값입니다. 실제 거리가 아니며, 유리와 거울에서는 틀릴 수 있습니다.
 - 분석 결과는 노드마다 `%LOCALAPPDATA%\Sylvidia\Cache`, `~/Library/Caches/Sylvidia`, `~/.cache/Sylvidia`에 저장됩니다. 다른 위치를 쓰려면 환경 변수 `SYLVIDIA_CACHE`를 지정합니다. **Clear Analysis**는 이 노드를 복사한 노드가 함께 쓰는 결과도 지웁니다.
 - 분석 후 상태에 `Every frame was the same picture`가 나오면 정지 화면이거나, Resolve가 다른 시간의 프레임을 주지 않은 것입니다. 움직이는 클립에서 나오면 알려 주세요.
-- 문제가 생기면 환경 변수 `SYLVIDIA_LOG`에 파일 경로를 지정하고 Resolve를 실행하세요. 어떤 GPU로 렌더했는지와 오류가 기록됩니다.
+- 문제가 생기면 캐시 폴더의 `sylvidia.log`를 보내 주세요. 어떤 GPU로 렌더했는지, Resolve가 알려 준 프레임 범위, 오류가 기록됩니다. 다른 파일에 기록하려면 환경 변수 `SYLVIDIA_LOG`에 경로를 지정합니다.
 
 ## 검증 상태
 

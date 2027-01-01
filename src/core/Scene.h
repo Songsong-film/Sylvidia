@@ -81,8 +81,12 @@ private:
     struct Key { int index; int gw, gh; std::vector<float> color; std::vector<float> depth; };
     struct Solution;
     struct Sample { float x, y, d, inv; };              // landmark in a frame: raw depth and true inverse depth
+    void watchBlocks(const std::vector<float>& pic, int w, int h);
+    bool standsStill() const;
+    std::vector<std::array<double, 2>> stillAlign() const;
     Solution run(double fov, double range, int step, bool still, bool refine,
-                 const std::vector<std::array<double, 2>>* guess = nullptr) const;
+                 const std::vector<std::array<double, 2>>* guess = nullptr, bool turnOnly = false) const;
+    bool onlyTurns(double fov) const;
 
     int first_, count_, keyStep_, n_ = 0;
     double aspect_;
@@ -91,6 +95,12 @@ private:
     std::vector<Track> tracks_;
     std::vector<int> live_;
     std::vector<Key> keys_;
+    static constexpr int kBlocksX = 8, kBlocksY = 6;
+    struct Block { double texture = 0, noise = 1e9; int calm = 0; };    // noise of the best match, frames that stay in place
+    std::vector<Block> blocks_;
+    std::vector<float> start_;                          // the first frame
+    static constexpr int kThumbW = 32, kThumbH = 20;
+    std::vector<std::array<float, kThumbW * kThumbH>> thumb_;   // raw depth of every frame, small
     std::vector<std::array<float, 2>> norm_;            // per-frame percentile normalisation
 };
 

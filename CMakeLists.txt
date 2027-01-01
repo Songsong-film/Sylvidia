@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Sylvidia VERSION 0.1.3 LANGUAGES CXX)
+project(Sylvidia VERSION 0.1.4 LANGUAGES CXX)
 set(SY_VERSION_LABEL "${PROJECT_VERSION} Beta")   # what people see; hosts compare the numbers
 if(APPLE)
   enable_language(OBJCXX)
@@ -30,7 +30,7 @@ add_custom_command(OUTPUT ${EMBED}
   DEPENDS src/kernels/SyShared.h src/kernels/SyKernels.h src/kernels/SyKernels.ptx cmake/Embed.cmake)
 
 add_library(sylvidia_core STATIC
-  src/core/Color.cpp src/core/DepthEngine.cpp src/core/DepthFill.cpp src/core/Pipeline.cpp src/core/SceneCache.cpp src/core/SceneSolve.cpp
+  src/core/Color.cpp src/core/DepthEngine.cpp src/core/DepthFill.cpp src/core/LiveDepth.cpp src/core/Pipeline.cpp src/core/SceneCache.cpp src/core/SceneSolve.cpp
   src/gpu/CpuBackend.cpp src/gpu/Parallel.cpp src/gpu/CudaBackend.cpp src/gpu/OpenCLBackend.cpp ${EMBED})
 target_include_directories(sylvidia_core PUBLIC src PRIVATE ${SYLVIDIA_ORT_INCLUDE})
 target_compile_definitions(sylvidia_core PUBLIC _USE_MATH_DEFINES NOMINMAX)

@@ -1,4 +1,4 @@
-# Sylvidia 0.1.3 Beta 사용 설명서
+# Sylvidia 0.1.4 Beta 사용 설명서
 
 DaVinci Resolve에서 장면 안에 헤이즈, 빛줄기, 가상 조명, 먼지를 놓는 OpenFX 플러그인입니다.
 
@@ -45,18 +45,18 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 플러그인은 Windows의 `C:\Program Files\Common Files\OFX\Plugins`, macOS의 `/Library/OFX/Plugins`, Linux의 `/usr/OFX/Plugins`에 설치됩니다.
 
-버전은 파라미터 맨 아래 **More (version 0.1.3 Beta)** 그룹의 이름에서 확인합니다.
+버전은 파라미터 맨 아래 **More (version 0.1.4 Beta)** 그룹의 이름에서 확인합니다.
 
 ## 2. 처음 써 보기
 
 1. Color 페이지에서 노드를 하나 추가하고 Effects 목록에서 **Sylvidia**를 끌어다 놓습니다.
 2. **Color Space**를 그 노드에 들어오는 영상의 색공간으로 맞춥니다. 기본값은 Rec.709 Gamma 2.4입니다. 로그 영상이 그대로 들어온다면 반드시 바꿔야 합니다. 이 설정이 틀리면 광원 선택과 밝기가 모두 어긋납니다.
-3. **Analyze Scene**을 누르고 끝날 때까지 기다립니다. 진행 창에서 취소할 수 있습니다.
+3. **Will Analyze**의 프레임 수가 타임라인의 클립 길이와 맞는지 보고 **Analyze Scene**을 누르고 끝날 때까지 기다립니다. 진행 창에서 취소할 수 있습니다.
 4. **Display**를 `Light Sources`로 바꿉니다. 창문이나 전등만 남을 때까지 **Light Source Threshold**를 조절합니다. 밝은 광원이 없는 장면이면 **Motivation**을 `Ambient`로 둡니다.
 5. **Display**를 `Final`로 되돌리고 **Density**와 **Airlight Luminance**로 헤이즈의 양을 잡습니다. 처음에는 영상의 밝기를 바꾸지 않으므로, 광원이 적은 장면에서는 변화가 작습니다.
 6. 필요하면 Volumetric Light, Virtual Light, Air Texture, Dust를 더합니다.
 
-분석하기 전에도 결과를 미리 볼 수 있습니다. 이때는 현재 프레임만으로 깊이와 광원을 계산하고 카메라는 고정된 것으로 보므로, 재생하면 깜박이거나 빛이 화면을 따라다닐 수 있습니다.
+분석하기 전에도 결과를 미리 볼 수 있습니다. 이때는 현재 프레임만으로 깊이와 광원을 계산하고 바로 앞에 본 프레임과 이어지도록 맞춥니다. 카메라는 고정된 것으로 보므로 빛이 화면을 따라다닐 수 있습니다. 최종 결과는 분석한 뒤에 확인하세요.
 
 ![기본 결과 여섯 가지](preview.jpg)
 
@@ -64,7 +64,7 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 ## 3. 장면 분석
 
-**Analyze Scene**은 클립의 모든 프레임에서 깊이를 구하고, 화면 속 점들을 추적해 카메라 경로와 3D 위치를 구합니다. 이 결과로 깊이의 깜박임을 줄이고 빛을 장면에 고정합니다.
+**Analyze Scene**은 타임라인에서 쓴 구간의 모든 프레임에서 깊이를 구하고, 화면 속 점들을 추적해 카메라 경로와 3D 위치를 구합니다. 이 결과로 깊이의 깜박임을 줄이고 빛을 장면에 고정합니다.
 
 다시 분석해야 하는 경우는 다음과 같습니다.
 
@@ -76,17 +76,28 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 ### 상태 읽기
 
-분석이 끝나면 **Status**에 이런 줄이 나옵니다.
+| 표시 | 예 | 뜻 |
+|---|---|---|
+| **Status** | `Done in 12 s` | 지금 상태. 끝났으면 걸린 시간이 나옵니다. |
+| **Will Analyze** | `91-241 (151 fr)` | Analyze Scene을 누르면 분석할 첫 프레임, 마지막 프레임, 프레임 수 |
+| **Analyzed** | `91-241 (151 fr)` | 저장되어 있는 분석의 프레임 |
+| **Depth Device** | `CoreML` | 깊이 추정을 실행한 장치. `CUDA`, `DirectML`, `CoreML`, `CPU (slow)` 중 하나입니다. **효과를 렌더하는 GPU와는 별개입니다.** |
 
-`Frames 0-23 in 4 s, FOV 50, track error 0.03%, 313k points, depth on CoreML`
+Status에는 다음 문구가 나올 수 있습니다.
 
-| 표시 | 뜻 |
-|---|---|
-| `Frames` | 분석한 프레임 범위와 걸린 시간 |
-| `FOV` | 사용한 수평 화각(도) |
-| `track error` | 추적한 점의 오차. 화면 폭에 대한 비율이며 작을수록 좋습니다. |
-| `points` | 포인트 클라우드의 점 개수 |
-| 마지막 항목 | 깊이 추정을 실행한 장치. `CUDA`, `DirectML`, `CoreML`, `CPU` 중 하나입니다. `CPU`이면 몇 배 느리며, 알 수 있는 경우 이유가 괄호 안에 나옵니다. **효과를 렌더하는 GPU와는 별개입니다.** |
+- `Cut changed: analyze`: 타임라인에서 클립을 늘려서, 분석하지 않은 프레임이 쓰입니다. 다시 분석하세요.
+- `Analyze again`: 저장된 분석이 이 컴퓨터에 없거나 이전 버전의 것입니다.
+- `Set Custom Range`: 쓰인 구간을 알 수 없어 물어봤을 때 전체 분석을 거절했습니다. `Custom Range`로 범위를 넣으세요.
+- `Stopped: see details`: 오류로 멈췄습니다.
+- `Done, but all same`: 모든 프레임이 같은 그림이었습니다. 정지 화면이 아니라면 알려 주세요.
+
+**Show Details**를 누르면 분석한 구간을 어떻게 정했는지, 깊이 추정이 느린 이유, 사용한 화각(FOV), 추적 오차(작을수록 좋습니다), 오류 내용, 로그 파일의 위치가 창에 나옵니다.
+
+### 분석할 구간
+
+**Frames**가 `Used in Timeline`이면 타임라인에서 쓴 구간만 분석합니다. 렌더할 때 핸들을 붙이거나 나중에 클립을 조금 늘릴 수 있다면 **Handles**에 프레임 수를 넣으세요. 앞뒤로 그만큼 더 분석하며, 원본에 없는 프레임은 넘지 않습니다. Resolve의 렌더 설정에 있는 핸들 값은 플러그인이 읽을 수 없어서 직접 넣어야 합니다.
+
+누르기 전에 **Will Analyze**의 프레임 수가 타임라인의 클립 길이와 맞는지 확인하세요. 원본 전체의 길이가 나온다면 Resolve가 쓰인 구간을 알려 주지 않은 것입니다. 이때 300프레임이 넘으면 분석하기 전에 전체를 분석할지 묻습니다. 클립을 처음부터 끝까지 한 번 재생한 뒤 다시 확인하고, 그래도 같으면 `Custom Range`로 범위를 직접 넣으세요.
 
 ### 분석이 잘 되는 장면
 
@@ -137,11 +148,13 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Analyze Scene** | - | 버튼 | 클립의 깊이, 카메라 경로, 포인트 클라우드를 계산해 디스크에 저장합니다. |
-| **Status** | - | 표시 | 분석 결과를 보여 줍니다. [상태 읽기](#상태-읽기)를 보세요. |
-| **Camera Motion** | Handheld / Complex | 선택 | `Handheld / Complex`는 추적한 그대로, `Smooth`는 경로를 부드럽게 다듬습니다. `Locked Off`는 카메라가 움직이지 않는다고 보고 깊이만 안정화합니다. 분석할 때 쓰입니다. |
-| **Frames** | Whole Clip | 선택 | `Whole Clip`은 클립 전체, `Custom Range`는 아래 두 값 사이만 분석합니다. |
-| **First Frame**<br>**Last Frame** | 0<br>100 | 0 ~ 1000000 | `Custom Range`의 첫 프레임과 마지막 프레임입니다. 클립의 프레임 번호는 전체 분석 후 Status의 `Frames`에서 확인할 수 있습니다. |
+| **Analyze Scene** | - | 버튼 | 쓰인 구간의 깊이, 카메라 경로, 포인트 클라우드를 계산해 디스크에 저장합니다. |
+| **Status**<br>**Will Analyze**<br>**Analyzed**<br>**Depth Device** | - | 표시 | 분석 상태와 프레임 범위를 보여 줍니다. [상태 읽기](#상태-읽기)를 보세요. |
+| **Show Details** | - | 버튼 | 마지막 분석의 자세한 내용과 로그 파일의 위치를 창으로 보여 줍니다. |
+| **Camera Motion** | Handheld / Complex | 선택 | `Handheld / Complex`는 추적한 그대로, `Smooth`는 경로를 부드럽게 다듬습니다. `Locked Off`는 카메라가 움직이지 않는다고 보고 깊이만 안정화합니다. 고정된 카메라는 대개 자동으로 알아보지만, 그래도 빛이 흔들리면 직접 고릅니다. 분석할 때 쓰입니다. |
+| **Frames** | Used in Timeline | 선택 | `Used in Timeline`은 타임라인에서 쓴 구간, `Whole Clip`은 원본 전체, `Custom Range`는 First Frame과 Last Frame 사이만 분석합니다. [분석할 구간](#분석할-구간)을 보세요. |
+| **Handles** | 0 | 0 ~ 1000 | `Used in Timeline`에서 앞뒤로 더 분석할 프레임 수입니다. |
+| **First Frame**<br>**Last Frame** | 0<br>100 | 0 ~ 1000000 | `Custom Range`의 첫 프레임과 마지막 프레임입니다. 클립의 프레임 번호는 `Whole Clip`을 골랐을 때 **Will Analyze**에서 볼 수 있습니다. |
 | **Lens FOV (0 = Auto)** | 0 | 0 ~ 120 | 렌즈의 수평 화각(도)입니다. 0이면 카메라 움직임에서 추정하고, 단서가 부족하면 50도로 둡니다. 렌즈를 알면 직접 넣는 편이 정확합니다. 분석할 때 쓰입니다. |
 | **Far/Near Ratio (0 = Auto)** | 0 | 0 ~ 100 | 가장 먼 배경이 가장 가까운 물체보다 몇 배 먼지입니다. 0이면 자동입니다. 카메라가 움직이면 분석이 이 값을 다시 맞춥니다. |
 | **Smooth Camera Path** | 0 | 0 ~ 1 | 분석한 카메라 경로에 남은 떨림을 줄입니다. 다시 분석하지 않아도 바로 적용됩니다. |
@@ -154,7 +167,7 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 | **Depth Source** | Stable (analyzed) | 선택 | `Stable`은 분석한 깊이, `Live`는 현재 프레임에서 바로 추정한 깊이, `External`은 두 번째 입력의 깊이를 씁니다. `Off`는 화면 전체를 같은 거리로 봅니다. |
 | **Depth Detail** | Standard | 선택 | 깊이 추정의 해상도입니다. `Finest (tiled)`는 화면을 겹치는 타일로 나눠 세부를 더하며 `Standard`보다 10배쯤 오래 걸립니다. 바꾼 뒤에는 다시 분석합니다. |
 | **Edge Refinement** | 0.6 | 0 ~ 1 | 깊이의 경계를 원본 영상의 경계에 맞춥니다. |
-| **Deflicker Strength** | 0.5 | 0 ~ 1 | 분석한 앞뒤 두 프레임씩과 평균해 깜박임을 줄입니다. `Stable`에서만 동작합니다. |
+| **Deflicker Strength** | 0.5 | 0 ~ 1 | 분석한 앞뒤 두 프레임씩과 평균해 깜박임을 줄입니다. 분석하지 않은 클립이나 `Live`에서는 바로 앞에 본 프레임과 평균합니다. |
 | **Deflicker Threshold** | 0.08 | 0.005 ~ 0.5 | 이보다 큰 차이는 움직임으로 보고 평균에서 뺍니다. 움직이는 물체 뒤에 잔상이 보이면 낮춥니다. |
 | **Near Limit**<br>**Far Limit** | 0<br>1 | 0 ~ 1 | 깊이의 시작과 끝을 다시 정합니다. 2D와 `Ambient`에서는 Near보다 가까운 곳에 공기 산란이 생기지 않습니다. **3D `Highlights`의 광원 빛은 이 값으로 잘리지 않으니** Haze Bounds를 쓰세요. |
 | **Near Limit Fade** | 1 | 0.1 ~ 4 | Near Limit 뒤에서 헤이즈가 늘어나는 모양입니다. 1보다 크면 더 천천히 시작합니다. |
@@ -330,7 +343,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 - **Mark Sources**는 끔
 - **Quality**는 필요하면 `Full`
 
-분석 결과는 Resolve 프로젝트 파일이 아니라 컴퓨터의 캐시 폴더에 저장됩니다. **다른 컴퓨터로 프로젝트를 옮기거나 다른 컴퓨터에서 렌더하면 그곳에서 다시 분석해야 합니다.** 다시 분석하기 전에도 Status에는 이전 결과가 남아 있을 수 있으니 주의하세요.
+분석 결과는 Resolve 프로젝트 파일이 아니라 컴퓨터의 캐시 폴더에 저장됩니다. **다른 컴퓨터로 프로젝트를 옮기거나 다른 컴퓨터에서 렌더하면 그곳에서 다시 분석해야 합니다.**
 
 ### 캐시 폴더
 
@@ -341,6 +354,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | Linux | `~/.cache/Sylvidia` |
 
 - 다른 위치를 쓰려면 환경 변수 `SYLVIDIA_CACHE`에 폴더 경로를 지정합니다.
+- 기록은 같은 폴더의 `sylvidia.log`에 남습니다.
 - 용량은 **Depth Detail**이 `Standard`이면 프레임당 약 0.5MB, `Finest`이면 약 2MB입니다.
 - 다시 분석하거나 노드를 지워도 이전 결과는 폴더에 남습니다. Resolve를 종료하고 폴더를 비우면 정리되며, 이후에는 필요한 클립을 다시 분석해야 합니다.
 
@@ -359,10 +373,10 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | 빛이 장면에서 미끄러짐 | `Point Cloud` 화면에서 장면이 겹쳐 보이는지 확인합니다. Lens FOV를 직접 넣고 다시 분석하거나 `Screen Space (2D)`를 씁니다. |
 | 광원이 카메라와 따로 움직임 | 3D 헤이즈는 고정된 광원을 가정합니다. `Screen Space (2D)`를 씁니다. |
 | 가상 조명의 색이 바뀌지 않음 | Airlight Color가 `Use Scene`인지 봅니다. 다른 값이면 가상 조명도 그 색이 됩니다. |
-| 분석이 매우 느림 | Status 끝이 `depth on CPU`이면 깊이 추정이 GPU 없이 실행된 것이고, 이유가 괄호 안에 나옵니다. 장면이 자주 바뀌거나 움직임이 큰 클립은 네트워크를 더 자주 실행하므로 오래 걸립니다. GPU 메모리가 부족했다면 다른 프로그램을 닫고 **Release Depth Model**을 누른 뒤 다시 분석합니다. Depth Detail을 `Fast`로 낮춥니다. NVIDIA에서는 [추가 라이브러리](../README.md#동작-방식)로 CUDA를 쓰게 할 수 있습니다. |
-| `Every frame was the same picture` | 정지 화면이거나 Resolve가 다른 시간의 프레임을 주지 않은 것입니다. 움직이는 클립에서 나오면 알려 주세요. |
+| 분석이 매우 느림 | **Will Analyze**의 프레임 수가 타임라인의 클립보다 많으면 [분석할 구간](#분석할-구간)을 보세요. **Depth Device**가 `CPU (slow)`이면 깊이 추정이 GPU 없이 실행된 것이고, 이유는 **Show Details**에 나옵니다. 장면이 자주 바뀌거나 움직임이 큰 클립은 네트워크를 더 자주 실행하므로 오래 걸립니다. GPU 메모리가 부족했다면 다른 프로그램을 닫고 **Release Depth Model**을 누른 뒤 다시 분석합니다. Depth Detail을 `Fast`로 낮춥니다. NVIDIA에서는 [추가 라이브러리](../README.md#동작-방식)로 CUDA를 쓰게 할 수 있습니다. |
+| `Done, but all same` | 정지 화면이거나 Resolve가 다른 시간의 프레임을 주지 않은 것입니다. 움직이는 클립에서 나오면 알려 주세요. |
 | `Analysis stopped: the host did not deliver frame …` | Resolve가 그 프레임을 주지 못했습니다. `Custom Range`로 범위를 줄여 다시 분석합니다. |
 
 ### 문제를 알릴 때
 
-환경 변수 `SYLVIDIA_LOG`에 파일 경로를 지정하고 Resolve를 실행하면 버전, 렌더에 쓴 장치, 오류가 기록됩니다. 이 파일과 운영체제, GPU, Resolve 버전을 함께 알려 주세요.
+[캐시 폴더](#캐시-폴더)의 `sylvidia.log`에 버전, 렌더에 쓴 장치, Resolve가 알려 준 프레임 범위, 오류가 기록됩니다. **Show Details**에서 정확한 위치를 볼 수 있습니다. 이 파일과 운영체제, GPU, Resolve 버전을 함께 알려 주세요.

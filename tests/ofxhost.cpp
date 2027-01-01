@@ -23,6 +23,7 @@
 #include "ofxImageEffect.h"
 #include "ofxMessage.h"
 #include "ofxProgress.h"
+#include "ofxTimeLine.h"
 #include "synth.h"
 namespace k {
 #include "kernels/SyKernels.h"
@@ -136,8 +137,12 @@ static struct State {
     std::map<int, std::vector<float>> cache;
     std::vector<float> out;             // encoded, tight
     int curve = SY_CURVE_G24;
+    struct { double a = 1, b = 0; } line;   // what the timeline suite tells, nothing if b < a
+    double duration = -1;               // of the effect, if the host tells
+    int keepFrom = -1000000, keepTo = 1000000; // frames the host is willing to deliver
     int fetched = 0, released = 0, progress = 0;
     std::string lastMessage;
+    bool answerNo = false;
 } S;
 
 static bool readPpm(const std::string& path);
@@ -159,6 +164,7 @@ const int PAD = 32; // extra floats per row, to catch code that ignores the row 
 static OfxStatus clipGetImage(OfxImageClipHandle h, OfxTime t, const OfxRectD*, OfxPropertySetHandle* out) {
     Clip* c = (Clip*)h;
     if (t != S.now && !temporalAccess(*c)) { std::printf("refused frame %g at time %g: no temporal clip access declared\n", t, S.now); return kOfxStatFailed; }
+    if (t < S.keepFrom || t > S.keepTo) return kOfxStatFailed;
     if (S.frozen) t = S.now;
     auto* im = new Img;
     im->output = c->name == "Output";
@@ -245,15 +251,20 @@ static OfxStatus paramSetValue(OfxParamHandle h, ...) {
 }
 static OfxParameterSuiteV1 paramSuite = {paramDefine, paramGetHandle, nullptr, nullptr, paramGetValue, paramGetValueAtTime, nullptr, nullptr, paramSetValue,
                                          nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-static OfxStatus message(void*, const char*, const char*, const char* f, ...) { char b[2048]; va_list a; va_start(a, f); std::vsnprintf(b, sizeof b, f, a); va_end(a); S.lastMessage = b; std::printf("message: %s\n", b); return kOfxStatOK; }
+static OfxStatus message(void*, const char*, const char*, const char* f, ...) { char b[2048]; va_list a; va_start(a, f); std::vsnprintf(b, sizeof b, f, a); va_end(a); S.lastMessage = b; std::printf("message: %s\n", b); return S.answerNo ? kOfxStatReplyNo : kOfxStatOK; }
 static OfxMessageSuiteV1 msgSuite = {message};
 static OfxProgressSuiteV1 progressSuite = {[](void*, const char*) -> OfxStatus { return kOfxStatOK; }, [](void*, double) -> OfxStatus { S.progress++; return kOfxStatOK; }, [](void*) -> OfxStatus { return kOfxStatOK; }};
+static OfxTimeLineSuiteV1 timeSuite = {
+    [](void*, double* t) -> OfxStatus { *t = S.now; return kOfxStatOK; },
+    [](void*, double) -> OfxStatus { return kOfxStatFailed; },
+    [](void*, double* a, double* b) -> OfxStatus { *a = S.line.a; *b = S.line.b; return S.line.b >= S.line.a ? kOfxStatOK : kOfxStatFailed; }};
 static const void* fetchSuite(OfxPropertySetHandle, const char* n, int) {
     if (!std::strcmp(n, kOfxPropertySuite)) return &propSuite;
     if (!std::strcmp(n, kOfxImageEffectSuite)) return &fxSuite;
     if (!std::strcmp(n, kOfxParameterSuite)) return &paramSuite;
     if (!std::strcmp(n, kOfxMessageSuite)) return &msgSuite;
     if (!std::strcmp(n, kOfxProgressSuite)) return &progressSuite;
+    if (!std::strcmp(n, kOfxTimeLineSuite)) return &timeSuite;
     return nullptr;
 }
 
@@ -280,6 +291,11 @@ static void instantiate() {
         setD(p, kOfxImageEffectPropFrameRate, 0, 24); setD(p, kOfxImagePropPixelAspectRatio, 0, 1);
     }
     need(call(kOfxActionCreateInstance) == kOfxStatOK, "create instance");
+}
+static void report() {
+    std::string d = fx.params["details"].s;
+    for (char& c : d) if (c == '\n') c = '|';
+    std::printf("status: %s | will analyze %s | analyzed %s | depth on %s | details: %s\n", fx.params["state"].s.c_str(), fx.params["planned"].s.c_str(), fx.params["analyzed"].s.c_str(), fx.params["device"].s.c_str(), d.c_str());
 }
 static void setParam(const std::string& n, double v) {
     if (!fx.params.count(n)) { std::printf("no parameter %s\n", n.c_str()); std::exit(2); }
@@ -457,8 +473,8 @@ static void selftest() {
     fx.params["depthSource"].v[0] = 1; fx.params["depthModelSize"].v[0] = 0;
     S.gpu = nullptr;
     setParam("analyze", 0);
-    std::printf("status: %s\n", fx.params["status"].s.c_str());
-    if (fx.params["status"].s.find("not found") != std::string::npos) { std::printf("SKIP analysis, no model in the bundle\n"); return; }
+    report();
+    if (fx.params["details"].s.find("not found") != std::string::npos) { std::printf("SKIP analysis, no model in the bundle\n"); return; }
     need(!fx.params["sceneId"].s.empty() && S.progress > S.frames, "scene analysis");
     S.gpu = g;
     for (int v : {0, 1, 5}) { fx.params["view"].v[0] = v; renderFrame(5); need(diff(S.out, source(5)) > 1e-4, "render from the analyzed scene, view " + std::to_string(v)); }
@@ -477,12 +493,64 @@ static void selftest() {
     }
     setParam("clear", 0);
     need(fx.params["sceneId"].s.empty(), "clear analysis");
+    {   // only the part used in the timeline, however the host tells it
+        auto plan = [](double a, double b, double duration, int handles, double outA = 1, double outB = 0) {
+            S.line = {a, b}; S.duration = duration;
+            setD((OfxPropertySetHandle)&fx.props, kOfxImageEffectInstancePropEffectDuration, 0, duration);
+            auto out = (OfxPropertySetHandle)&fx.clips["Output"].props;
+            setD(out, kOfxImageEffectPropFrameRange, 0, outB >= outA ? outA : S.first); setD(out, kOfxImageEffectPropFrameRange, 1, outB >= outA ? outB : S.first + S.frames - 1);
+            fx.params["analyzeRange"].v[0] = 0;
+            setParam("handles", handles);
+            return fx.params["planned"].s;
+        };
+        auto is = [&](const std::string& got, const std::string& want, const char* what) { need(got == want, std::string(what) + ": " + got + (got == want ? "" : ", not " + want)); };
+        S.gpu = nullptr;
+        renderFrame(7);
+        is(plan(1, 0, -1, 0), "0-23 (24 fr)", "a host that tells nothing");
+        is(plan(5, 14, 10, 0), "5-14 (10 fr)", "timeline bounds are the cut");
+        is(plan(5, 14, -1, 3), "2-17 (16 fr)", "with handles");
+        is(plan(5, 14, 10, 8), "0-22 (23 fr)", "handles end with the clip");
+        is(plan(1, 0, -1, 2, 5, 14), "3-16 (14 fr)", "output range is the cut");
+        is(plan(0, 15, 10, 4), "0-23 (24 fr)", "the length of a timeline is not a cut");
+        is(plan(86400, 90000, 10, 4), "0-23 (24 fr)", "nor are times of another clock");
+        is(plan(10, 19, 10, 0), "0-23 (24 fr)", "nor a part without the frame on the screen");
+        is(plan(0, 23, 24, 5), "0-23 (24 fr)", "a clip in full length");
+        renderFrame(5); renderFrame(14);
+        plan(1, 0, 12, 0);
+        is(plan(1, 0, 12, 0), "3-14 (12 fr)", "frames played so far, if as many as the effect is long");
+        plan(5, 14, 10, 4);
+        S.keepFrom = 5; S.keepTo = 16;
+        setParam("analyze", 0);
+        report();
+        is(fx.params["analyzed"].s, "5-16 (12 fr)", "handles the host keeps back are left out");
+        need(fx.params["state"].s.rfind("Done", 0) == 0, "and the analysis is fine");
+        S.keepFrom = -1000000; S.keepTo = 1000000;
+        plan(7, 20, 14, 0);
+        is(fx.params["state"].s, "Cut changed: analyze", "a longer cut is noticed");
+        plan(6, 15, 10, 0);
+        is(fx.params["state"].s, "Analyzed", "a shorter one is fine");
+        for (const char* n : {"state", "planned", "analyzed", "device"}) need(fx.params[n].s.size() <= 22, std::string("short enough for the panel: ") + fx.params[n].s);
+        setParam("showDetails", 0);
+        need(S.lastMessage.find("Frames 5-16") != std::string::npos && S.lastMessage.find("Log file: ") != std::string::npos, "details in a window");
+        setParam("clear", 0);
+        {   // a long clip and no idea of the cut: better ask
+            auto src = (OfxPropertySetHandle)&fx.clips["Source"].props;
+            setD(src, kOfxImageEffectPropFrameRange, 1, S.first + 9999);
+            plan(1, 0, -1, 0, 0, 9999);
+            S.answerNo = true;
+            setParam("analyze", 0);
+            S.answerNo = false;
+            is(fx.params["state"].s, "Set Custom Range", "10000 frames are not analyzed without asking");
+            setD(src, kOfxImageEffectPropFrameRange, 1, S.first + S.frames - 1);
+        }
+        plan(1, 0, -1, 0);
+    }
     S.gpu = nullptr; S.frozen = true;
-    fx.params["rangeMode"].v[0] = 1; fx.params["rangeStart"].v[0] = S.first; fx.params["rangeEnd"].v[0] = S.first + 2;
+    fx.params["analyzeRange"].v[0] = 2; fx.params["rangeStart"].v[0] = S.first; fx.params["rangeEnd"].v[0] = S.first + 2;
     setParam("analyze", 0);
-    std::printf("status: %s\n", fx.params["status"].s.c_str());
-    need(fx.params["status"].s.find("same picture") != std::string::npos, "a host that repeats one frame is reported");
-    need(fx.params["status"].s.find("FOV 50") != std::string::npos, "and no lens is made up from it");
+    report();
+    need(fx.params["details"].s.find("same picture") != std::string::npos, "a host that repeats one frame is reported");
+    need(fx.params["details"].s.find("Lens: 50") != std::string::npos, "and no lens is made up from it");
     setParam("clear", 0);
 }
 
@@ -528,7 +596,7 @@ int main(int argc, char** argv) {
         if (!ready) { openGpu(); instantiate(); ready = true; if (S.external) setParam("depthSource", 2); }
         if (a == "--frame") frame = std::stoi(next());
         else if (a == "--set") { std::string v = next(); size_t e = v.find('='); setParam(v.substr(0, e), std::stod(v.substr(e + 1))); }
-        else if (a == "--press") { std::string b = next(); setParam(b, 0); std::printf("status: %s\n", fx.params["status"].s.c_str()); }
+        else if (a == "--press") { std::string b = next(); setParam(b, 0); report(); }
         else if (a == "--bench") bench = std::stoi(next());
         else if (a == "--out") { double ms = renderFrame(frame); for (int q = 0; q < bench; q++) ms = std::min(ms, renderFrame(frame)); std::printf("frame %d: %.0f ms\n", frame, ms); writePpm(next()); }
         else if (a == "--raw") { renderFrame(frame); std::ofstream(next(), std::ios::binary).write((const char*)S.out.data(), (std::streamsize)(S.out.size() * 4)); } // RGBA floats, bottom row first
