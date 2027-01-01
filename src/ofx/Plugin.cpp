@@ -444,17 +444,19 @@ ShotFrame shotFor(OfxImageEffectHandle fx, const Settings& s, double time) {
         return f;
     }
     DepthPtr d = SceneCache::loadDepth(id, frame);
-    if (!d) {
-        f.estimate = [&cs, level, id, frame, steady](const float* p, int w, int h) {
-            auto r = estimateCached(p, w, h, cs, level);
-            SceneCache::saveDepth(id, frame, *r);
+    if (!d || !inScene) {               // outside the analysis: kept on disk as the network gave it, steadied every time
+        f.estimate = [&cs, level, id, frame, steady, d](const float* p, int w, int h) {
+            auto r = d;
+            if (!r || r->w != w || r->h != h) {
+                r = estimateCached(p, w, h, cs, level);
+                if (SceneCache::saveDepth(id, frame, *r)) if (auto kept = SceneCache::loadDepth(id, frame)) r = kept; // the same as next time
+            }
             return steady(p, w, h, r);
         };
         f.hasAlign = true;
         return f;
     }
     f.hasAlign = true;
-    if (!inScene) { normaliseDepth(*d, f.a, f.b); f.depth = d; return f; }
     DepthPtr centre = alignedCached(sc, frame, d);
     f.depth = centre;                   // a = 1, b = 0
     if (s.deflicker <= 0) return f;
@@ -800,8 +802,10 @@ OfxStatus instanceChanged(OfxImageEffectHandle fx, OfxPropertySetHandle in) {
         return kOfxStatOK;
     }
     if (name == "showDetails") {
+        refreshUi(fx, time);            // playing the clip may have told more about the cut
         std::string d = readString(fx, "details"), log = "Log file: " + logPath();
         if (readString(fx, "state") == "Cut changed: analyze") d = "The timeline now uses frames that were not analyzed: " + readString(fx, "planned") + ". Press Analyze Scene again.\n\n" + d;
+        log = "Will analyze: " + framesToAnalyze(fx, time).text() + "\n" + log;
         if (gMsg) gMsg->message(fx, kOfxMessageMessage, "", "%s", ((d.empty() ? std::string("This clip has not been analyzed.") : d) + "\n\n" + log).c_str());
         return kOfxStatOK;
     }
@@ -916,7 +920,7 @@ OfxStatus mainEntry(const char* action, const void* handle, OfxPropertySetHandle
             return kOfxStatOK;
         }
         if (!std::strcmp(action, kOfxImageEffectActionDescribeInContext)) return describeInContext(fx);
-        if (!std::strcmp(action, kOfxActionCreateInstance)) { refreshUi(fx, 0); return kOfxStatOK; }
+        if (!std::strcmp(action, kOfxActionCreateInstance) || !std::strcmp(action, kOfxActionBeginInstanceEdit)) { refreshUi(fx, 0); return kOfxStatOK; }
         if (!std::strcmp(action, kOfxActionInstanceChanged)) return instanceChanged(fx, in);
         if (!std::strcmp(action, kOfxImageEffectActionIsIdentity)) return isIdentity(fx, in, out);
         if (!std::strcmp(action, kOfxImageEffectActionGetClipPreferences)) return clipPreferences(fx, out);

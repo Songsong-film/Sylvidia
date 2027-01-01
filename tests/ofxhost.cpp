@@ -525,6 +525,18 @@ static void selftest() {
         is(fx.params["analyzed"].s, "5-16 (12 fr)", "handles the host keeps back are left out");
         need(fx.params["state"].s.rfind("Done", 0) == 0, "and the analysis is fine");
         S.keepFrom = -1000000; S.keepTo = 1000000;
+        plan(1, 0, 19, 0);
+        {   // frames the analysis does not cover come from the disk the second time, and must not change
+            fx.params["view"].v[0] = 1;
+            std::vector<float> first;
+            for (int t : {19, 20, 21}) { renderFrame(t); if (t == 20) first = S.out; }
+            renderFrame(20);
+            const double d = diff(S.out, first);
+            need(d < 1e-4, "a frame outside the analysis looks the same again: " + std::to_string(d));
+            fx.params["view"].v[0] = 0;
+        }
+        setParam("showDetails", 0);
+        is(fx.params["planned"].s, "3-21 (19 fr)", "Show Details looks for the cut again after playing");
         plan(7, 20, 14, 0);
         is(fx.params["state"].s, "Cut changed: analyze", "a longer cut is noticed");
         plan(6, 15, 10, 0);
