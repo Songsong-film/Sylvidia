@@ -266,13 +266,12 @@ static void boxBlur(std::vector<float>& v, int w, int h, int r) {
     for (int x = 0; x < w; x++) run(&o[x], &v[x], h, w);
 }
 
-DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace& cs, int level) {
+DepthMap DepthEngine::estimate(const float* rgba, int w, int h, int level) {
     std::lock_guard<std::mutex> l(p_->m);
     CudaContextKeeper keep;
     if (!p_->load()) throw std::runtime_error("Depth network: " + p_->err);
-    // Linear working space -> something that looks like an sRGB photograph, which is what the
+    // Linear light -> something that looks like an sRGB photograph, which is what the
     // network was trained on. Dark scenes are lifted, highlights rolled off.
-    Mat3 m = toRec709(cs);
     double lg = 0;
     size_t n = (size_t)w * h;
     for (size_t i = 0; i < n; i++) lg += std::log(1e-4 + std::clamp(0.2126 * rgba[i * 4] + 0.7152 * rgba[i * 4 + 1] + 0.0722 * rgba[i * 4 + 2], 0.0, 4.0));
@@ -283,7 +282,7 @@ DepthMap DepthEngine::estimate(const float* rgba, int w, int h, const ColorSpace
         for (int y = a; y < b; y++) for (int x = 0; x < w; x++) {
             const float* s = rgba + ((size_t)y * w + x) * 4;
             for (int c = 0; c < 3; c++) {
-                double v = std::max(0.0, gain * (m[c * 3] * s[0] + m[c * 3 + 1] * s[1] + m[c * 3 + 2] * s[2]));
+                double v = std::max(0.0, (double)(gain * s[c]));
                 if (v > 0.7) v = 0.7 + 0.3 * (1 - std::exp(-(v - 0.7) / 0.3));
                 v = v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1 / 2.4) - 0.055;
                 disp[((size_t)y * w + x) * 3 + c] = (float)v;

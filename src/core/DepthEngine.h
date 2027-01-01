@@ -21,7 +21,7 @@ public:
     static void inputSize(int level, double aspect, int& w, int& h);
     // rgba: linear working-space image of exactly inputSize(), bottom row first.
     // Returns relative inverse depth. Throws std::runtime_error.
-    DepthMap estimate(const float* rgba, int w, int h, const ColorSpace& cs, int level);
+    DepthMap estimate(const float* rgba, int w, int h, int level);
 
 private:
     struct Impl;

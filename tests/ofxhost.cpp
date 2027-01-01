@@ -129,11 +129,11 @@ static struct State {
     Gpu* gpu = nullptr;
     bool inRender = false, external = false, move = true;
     double now = 0;                     // time of the running action
+    bool clipped = false;               // photos stay within 0..1, as in Rec.709 footage
     bool frozen = false;                // a host that delivers one frame whatever was asked for
     std::vector<float> photo;           // linear, optional
     std::map<int, std::vector<float>> cache;
     std::vector<float> out;             // encoded, tight
-    int curve = SY_CURVE_DI;
     int fetched = 0, released = 0, progress = 0;
     std::string lastMessage;
 } S;
@@ -144,7 +144,7 @@ static const std::vector<float>& source(int f) {
     std::vector<float> c, z;
     if (!S.photo.empty()) c = S.photo;
     else synth::render(synth::camera(f, S.move), S.W, S.H, c, z);
-    for (size_t i = 0; i < c.size(); i++) if (i % 4 != 3) c[i] = k::sy_encode(S.curve, c[i]);
+    for (size_t i = 0; i < c.size(); i++) if (i % 4 != 3) c[i] = k::sy_encode(c[i]);
     if (S.cache.size() > 64) S.cache.clear();
     return S.cache[f] = c;
 }
@@ -279,7 +279,6 @@ static void instantiate() {
 static void setParam(const std::string& n, double v) {
     if (!fx.params.count(n)) { std::printf("no parameter %s\n", n.c_str()); std::exit(2); }
     fx.params[n].v[0] = v;
-    if (n == "colorSpace") { S.curve = sy::kColorSpaces[(int)v].curve; S.cache.clear(); }
     Props in; auto p = (OfxPropertySetHandle)&in;
     setS(p, kOfxPropType, 0, kOfxTypeParameter); setS(p, kOfxPropName, 0, n.c_str()); setD(p, kOfxPropTime, 0, S.first);
     S.now = S.first;
@@ -310,7 +309,7 @@ static void writePpm(const std::string& path) {
     std::ofstream o(path, std::ios::binary);
     o << "P6\n" << S.W << " " << S.H << "\n255\n";
     for (int y = S.H - 1; y >= 0; y--) for (int x = 0; x < S.W; x++) for (int c = 0; c < 3; c++) {
-        double v = k::sy_decode(S.curve, S.out[((size_t)y * S.W + x) * 4 + c]); // shown as if the working primaries were Rec.709
+        double v = k::sy_decode(S.out[((size_t)y * S.W + x) * 4 + c]);
         if (v > 0.6) v = 0.6 + 0.4 * (1 - std::exp(-(v - 0.6) / 0.4));
         v = std::pow(std::max(0.0, v), 1 / 2.2);
         o.put((char)(unsigned char)std::min(255.0, v * 255 + 0.5));
@@ -326,8 +325,8 @@ static bool readPpm(const std::string& path) {
     S.photo.assign((size_t)S.W * S.H * 4, 1);
     for (int y = 0; y < S.H; y++) for (int x = 0; x < S.W; x++) for (int c = 0; c < 3; c++) {
         double v = b[((size_t)(S.H - 1 - y) * S.W + x) * 3 + c] / 255.0;
-        v = std::pow(v, 2.2);
-        S.photo[((size_t)y * S.W + x) * 4 + c] = (float)(v > 0.85 ? v * (1 + 12 * (v - 0.85) / 0.15) : v); // give clipped lights some headroom
+        v = std::pow(v, 2.4);
+        S.photo[((size_t)y * S.W + x) * 4 + c] = (float)(v > 0.85 && !S.clipped ? v * (1 + 12 * (v - 0.85) / 0.15) : v); // give clipped lights some headroom, unless --clipped
     }
     return true;
 }
@@ -361,12 +360,12 @@ static void selftest() {
         {"virtual light + marks", {{"virtualLum", 4}, {"markSources", 1}, {"virtualMode", 2}}}, {"dust", {{"dust", 1}}},
         {"bounds", {{"boundsOn", 1}, {"boundsX0", -0.2}, {"shaftMode", 3}, {"shaftZ", 0.3}}}, {"depth soften + contract", {{"soften", 0.5}, {"contract", 0.5}, {"nearLimit", 0.2}}},
         {"depth view", {{"view", 1}}}, {"normals view", {{"view", 2}}}, {"sources view", {{"view", 3}}}, {"scatter only", {{"view", 4}}}, {"point cloud", {{"view", 5}}},
-        {"inset cloud", {{"inset", 6}}}, {"full quality, LogC4", {{"quality", 2}, {"colorSpace", 10}}}, {"draft, Rec.709", {{"quality", 0}, {"colorSpace", 4}, {"threshold", 0.5}}}};
+        {"inset cloud", {{"inset", 6}}}, {"full quality", {{"quality", 2}}}, {"draft", {{"quality", 0}, {"threshold", 0.5}}}};
     Gpu* g = S.gpu;
     int bad = 0;
     for (auto& c : cases) {
         fresh();
-        S.curve = SY_CURVE_DI; S.cache.clear();
+        S.cache.clear();
         for (auto& p : c.set) setParam(p.first, p.second);
         S.gpu = nullptr;
         double ms = renderFrame(3);
@@ -390,10 +389,30 @@ static void selftest() {
     S.gpu = g;
     fresh();
     for (const char* n : {"density", "airLum", "haloLum", "virtualLum"}) setParam(n, 0);
-    S.curve = SY_CURVE_DI; S.cache.clear();
+    S.cache.clear();
     renderFrame(3);
     double worst = 0; diff(S.out, source(3), &worst);
     std::printf("%s everything at zero leaves the picture alone (worst %.1e)\n", worst < 2e-4 ? "ok  " : "FAIL", worst); bad += worst >= 2e-4;
+    // with the defaults the picture is as bright on the display as without the plug-in
+    auto brightness = [](const std::vector<float>& v) {
+        double t = 0;
+        for (size_t i = 0; i < v.size(); i += 4) t += k::sy_display(k::sy_luma(k::F3(k::sy_decode(v[i]), k::sy_decode(v[i + 1]), k::sy_decode(v[i + 2]))));
+        return t / (v.size() / 4);
+    };
+    for (Gpu* b : {(Gpu*)nullptr, g}) for (double threshold : {1.5, 0.0, 5.0}) for (int ambient : {0, 1}) {
+        fresh();
+        S.gpu = b;
+        setParam("threshold", threshold); setParam("motivation", ambient);
+        renderFrame(3);
+        const double before = brightness(source(3)), after = brightness(S.out);
+        setParam("holdExposure", 0);
+        renderFrame(3);
+        const bool ok = std::fabs(after - before) < 0.003;
+        std::printf("%s exposure is held, %s, threshold %g: %.4f -> %.4f (not held: %.4f)\n", ok ? "ok  " : "FAIL", ambient ? "ambient" : "highlights", threshold, before, after, brightness(S.out));
+        bad += !ok;
+    }
+    fresh();
+    for (const char* n : {"density", "airLum", "haloLum", "virtualLum"}) setParam(n, 0);
     // one broken pixel in a float source must stay one broken pixel
     setParam("airLum", 1); setParam("haloLum", 1); setParam("density", 1);
     for (float evil : {NAN, INFINITY, -INFINITY}) {
@@ -469,6 +488,7 @@ int main(int argc, char** argv) {
         if (a == "--size") { std::sscanf(next().c_str(), "%dx%d", &S.W, &S.H); continue; }
         if (a == "--frames") { S.frames = std::stoi(next()); continue; }
         if (a == "--external") { S.external = true; continue; }
+        if (a == "--clipped") { S.clipped = true; continue; }
         if (a == "--image") { if (!readPpm(next())) { std::printf("cannot read image\n"); return 2; } continue; }
         if (!ready) { openGpu(); instantiate(); ready = true; if (S.external) setParam("depthSource", 2); }
         if (a == "--frame") frame = std::stoi(next());
