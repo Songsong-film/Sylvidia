@@ -315,15 +315,15 @@ static float gridAt(const float* g, float u, float v, float d) {
 
 // c: depth of a tracked point over its life, NAN where unknown. Smoothed over time; what jumps is not followed.
 constexpr float kSteadySigma = 20;                  // frames
+constexpr int kSteadyReach = 50;
 static void overTime(const std::vector<float>& c, std::vector<float>& out, float jump) {
-    constexpr int reach = (int)(2.5f * kSteadySigma);
-    static const auto bell = [] { std::array<float, reach + 1> b; for (int k = 0; k <= reach; k++) b[k] = std::exp(-0.5f * k * k / (kSteadySigma * kSteadySigma)); return b; }();
+    static const auto bell = [&] { std::array<float, kSteadyReach + 1> b; for (int k = 0; k <= kSteadyReach; k++) b[k] = std::exp(-0.5f * k * k / (kSteadySigma * kSteadySigma)); return b; }();
     const int n = (int)c.size();
     out.assign(n, NAN);
     for (int i = 0; i < n; i++) {
         if (std::isnan(c[i])) continue;
         float sum = 0, ws = 0;
-        for (int j = std::max(0, i - reach); j <= std::min(n - 1, i + reach); j++) {
+        for (int j = std::max(0, i - kSteadyReach); j <= std::min(n - 1, i + kSteadyReach); j++) {
             if (std::isnan(c[j])) continue;
             const float e = (c[j] - c[i]) / jump, w = bell[std::abs(j - i)] / (1 + e * e);
             sum += w * c[j]; ws += w;
