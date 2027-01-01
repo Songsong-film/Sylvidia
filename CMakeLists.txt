@@ -79,6 +79,9 @@ file(MAKE_DIRECTORY ${BUNDLE}/Contents/Resources/licenses)
 file(COPY THIRD_PARTY.md DESTINATION ${BUNDLE}/Contents/Resources/licenses)
 sylvidia_install_runtime(${BUNDLE}/Contents/Resources)
 
+# ---- installer: build/installer/Sylvidia-<version>-<system>
+include(cmake/Installer.cmake)
+
 if(SYLVIDIA_TESTS)
   enable_testing()
   add_executable(test_solve tests/test_solve.cpp)

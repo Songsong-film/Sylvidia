@@ -18,24 +18,32 @@ DaVinci Resolve에서 장면 안에 헤이즈, 빛줄기, 가상 조명, 먼지�
 
 ## 1. 설치
 
-1. GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/workflows/build.yml)에서 최신 빌드를 열고, 아래쪽 Artifacts에서 운영체제에 맞는 파일을 받습니다. GitHub 로그인이 필요합니다.
-2. 압축을 풉니다. macOS용은 안에 있는 zip을 한 번 더 풉니다.
-3. Resolve를 종료하고 `Sylvidia.ofx.bundle` 폴더를 **통째로** 아래 위치에 복사합니다. 관리자 권한이 필요합니다.
-4. Resolve를 다시 시작합니다.
+GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/workflows/build.yml)에서 최신 빌드를 열고, 아래쪽 Artifacts에서 운영체제에 맞는 설치 파일을 받습니다. GitHub 로그인이 필요합니다. Resolve를 종료하고 설치한 다음 다시 시작합니다.
 
-| OS | 폴더 |
+| OS | 설치 파일 | 설치 방법 |
+|---|---|---|
+| Windows | `Sylvidia-…-Windows-Setup.exe` | 더블클릭합니다. |
+| macOS 13.4 이상 | `Sylvidia-…-macOS.pkg` | 더블클릭합니다. |
+| Linux (Rocky 8 이상) | `Sylvidia-…-Linux.run` | 터미널에서 `sh Sylvidia-…-Linux.run`을 실행합니다. |
+
+설치 파일에는 아직 개발자 서명이 없어서 처음 열 때 경고가 나옵니다.
+
+- **Windows**: `Windows의 PC 보호` 창이 나오면 **추가 정보**, **실행**을 차례로 누릅니다.
+- **macOS**: 열 수 없다는 창이 나오면 닫고, **시스템 설정 > 개인정보 보호 및 보안**을 아래로 내려 **그래도 열기**를 누릅니다.
+
+새 버전은 그대로 덮어 설치하면 됩니다. 이전 버전은 교체되고 장면 분석 결과는 유지됩니다. `add_cuda_depth.py`로 추가한 CUDA 라이브러리는 함께 지워지니 다시 실행해야 합니다.
+
+**지울 때**
+
+| OS | 방법 |
 |---|---|
-| Windows | `C:\Program Files\Common Files\OFX\Plugins` |
-| macOS 13.4 이상 | `/Library/OFX/Plugins` |
-| Linux (Rocky 8 이상) | `/usr/OFX/Plugins` |
+| Windows | **설정 > 앱**에서 Sylvidia를 제거합니다. |
+| macOS | 터미널에서 `sudo rm -rf /Library/OFX/Plugins/Sylvidia.ofx.bundle` |
+| Linux | `sh Sylvidia-…-Linux.run --uninstall` |
 
-macOS용은 아직 Apple 공증을 받지 않았습니다. 플러그인이 막히면 터미널에서 아래 명령을 실행합니다.
+분석 결과는 [캐시 폴더](#캐시-폴더)에 따로 남습니다.
 
-```sh
-sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle
-```
-
-**지울 때**는 같은 폴더에서 `Sylvidia.ofx.bundle`을 삭제합니다. 분석 결과는 [캐시 폴더](#캐시-폴더)에 따로 있습니다.
+플러그인은 Windows의 `C:\Program Files\Common Files\OFX\Plugins`, macOS의 `/Library/OFX/Plugins`, Linux의 `/usr/OFX/Plugins`에 설치됩니다.
 
 버전은 파라미터 맨 아래 **More (version 0.1.1 Beta)** 그룹의 이름에서 확인합니다.
 

@@ -36,10 +36,12 @@ jobs:
         run: cd build && ctest -V
       - name: Highest glibc symbol
         run: objdump -T build/Sylvidia.ofx.bundle/Contents/Linux-x86-64/Sylvidia.ofx | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
-      - uses: actions/upload-artifact@v4
+      - name: Installer
+        run: sh packaging/linux/test.sh build/installer/*.run build/Sylvidia.ofx.bundle build/ofxhost
+      - uses: actions/upload-artifact@v7
         with:
-          name: Sylvidia-0.1.1-Beta-Linux
-          path: build/Sylvidia.ofx.bundle*/
+          path: build/installer/*
+          archive: false          # the installer itself, not a zip around it
           if-no-files-found: error
 
   opencl:
@@ -50,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DSYLVIDIA_INSTALLER=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build
       - name: Test
         run: cd build && ctest -V -R plugin_opencl
@@ -66,10 +68,12 @@ jobs:
           cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release -V
-      - uses: actions/upload-artifact@v4
+      - name: Installer
+        run: packaging/windows/test.ps1 (Get-Item build/installer/*.exe).FullName build/Sylvidia.ofx.bundle build/Release/ofxhost.exe
+      - uses: actions/upload-artifact@v7
         with:
-          name: Sylvidia-0.1.1-Beta-Windows
-          path: build/Sylvidia.ofx.bundle*/
+          path: build/installer/*
+          archive: false          # the installer itself, not a zip around it
           if-no-files-found: error
 
   macos:
@@ -81,18 +85,14 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.4 "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
           cmake --build build --parallel
-      - name: Sign (ad hoc) and check
-        run: |
-          codesign --force --sign - build/Sylvidia.ofx.bundle/Contents/Resources/runtime/macos/libonnxruntime.dylib
-          codesign --force --sign - build/Sylvidia.ofx.bundle
-          codesign --verify --verbose build/Sylvidia.ofx.bundle
-          lipo -info build/Sylvidia.ofx.bundle/Contents/MacOS/Sylvidia.ofx
+      - name: Architectures
+        run: lipo -info build/Sylvidia.ofx.bundle/Contents/MacOS/Sylvidia.ofx
       - name: Test
         run: ctest --test-dir build -V
-      - name: Package
-        run: ditto -c -k --keepParent build/Sylvidia.ofx.bundle Sylvidia-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - name: Installer
+        run: sh packaging/macos/test.sh build/installer/*.pkg build/ofxhost
+      - uses: actions/upload-artifact@v7
         with:
-          name: Sylvidia-0.1.1-Beta-macOS
-          path: Sylvidia-macOS.zip
+          path: build/installer/*
+          archive: false          # the installer itself, not a zip around it
           if-no-files-found: error

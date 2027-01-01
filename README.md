@@ -17,15 +17,15 @@ DaVinci Resolve용 3D Light Scattering OpenFX 플러그인입니다. 장면의 �
 
 ## 설치
 
-[Actions](../../actions/workflows/build.yml)에서 최신 빌드의 Artifacts를 받아 압축을 풀고, `Sylvidia.ofx.bundle` 폴더를 통째로 복사한 다음 Resolve를 다시 시작합니다.
+[Actions](../../actions/workflows/build.yml)에서 최신 빌드의 Artifacts에 있는 설치 파일을 받아 실행하고 Resolve를 다시 시작합니다.
 
-| OS | 폴더 |
-|---|---|
-| Windows | `C:\Program Files\Common Files\OFX\Plugins` |
-| macOS 13.4 이상 | `/Library/OFX/Plugins` |
-| Linux (Rocky 8 이상) | `/usr/OFX/Plugins` |
+| OS | 설치 파일 | 설치되는 폴더 |
+|---|---|---|
+| Windows | `…-Windows-Setup.exe` | `C:\Program Files\Common Files\OFX\Plugins` |
+| macOS 13.4 이상 | `…-macOS.pkg` | `/Library/OFX/Plugins` |
+| Linux (Rocky 8 이상) | `sh …-Linux.run` | `/usr/OFX/Plugins` |
 
-macOS 빌드는 아직 Apple 공증을 받지 않았습니다. 막히면 `sudo xattr -dr com.apple.quarantine /Library/OFX/Plugins/Sylvidia.ofx.bundle`을 실행하세요.
+설치 파일에는 아직 코드 서명과 Apple 공증이 없어 처음 열 때 경고가 나옵니다. 여는 방법과 제거 방법은 [설명서](docs/MANUAL.md#1-설치)에 있습니다.
 
 ## 사용 순서
 
@@ -78,13 +78,15 @@ Resolve의 Depth Map처럼 외부에서 만든 깊이를 쓰려면 노드에 OFX
 
 ## 빌드
 
-CMake 3.20 이상과 C++17 컴파일러가 필요합니다. CUDA SDK는 필요 없습니다. ONNX Runtime과 깊이 모델은 해시를 확인하며 내려받습니다.
+CMake 3.20 이상과 C++17 컴파일러가 필요합니다. Windows에서는 설치 파일을 만드는 [NSIS 3](https://nsis.sourceforge.io)도 설치합니다 (`winget install NSIS.NSIS`). CUDA SDK는 필요 없습니다. ONNX Runtime과 깊이 모델은 해시를 확인하며 내려받습니다.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+빌드가 끝나면 그 운영체제용 설치 파일이 `build/installer`에 생깁니다. 필요 없으면 `-DSYLVIDIA_INSTALLER=OFF`를 붙입니다. macOS에서 서명하려면 환경 변수 `SYLVIDIA_SIGN_APP`과 `SYLVIDIA_SIGN_PKG`에 Developer ID 인증서 이름을 넣고 빌드합니다.
 
 커널을 고친 뒤에는 `pip install nvidia-cuda-nvrtc-cu11==11.8.89`를 하고 `python3 scripts/gen_ptx.py`로 PTX를 다시 만들어야 합니다.
 
