@@ -478,6 +478,14 @@ static void selftest() {
     need(!fx.params["sceneId"].s.empty() && S.progress > S.frames, "scene analysis");
     S.gpu = g;
     for (int v : {0, 1, 5}) { fx.params["view"].v[0] = v; renderFrame(5); need(diff(S.out, source(5)) > 1e-4, "render from the analyzed scene, view " + std::to_string(v)); }
+    {   // live depth in an analyzed scene uses the units of that scene
+        fx.params["view"].v[0] = 1; S.gpu = nullptr;
+        renderFrame(5); const auto stored = S.out;
+        fx.params["depthSource"].v[0] = 0;
+        renderFrame(5); const double d = diff(S.out, stored);
+        need(d < 0.06, "live depth of an analyzed scene is like the stored one: " + std::to_string(d));
+        fx.params["depthSource"].v[0] = 1; S.gpu = g;
+    }
     { // another colour space for the same picture: the lights found by the analysis follow, if only roughly
         fx.params["view"].v[0] = 4; S.gpu = nullptr;
         auto light = [] { renderFrame(5); double t = 0; for (size_t i = 0; i < S.out.size(); i++) t += i % 4 == 3 ? 0 : S.out[i]; return t / S.out.size(); };

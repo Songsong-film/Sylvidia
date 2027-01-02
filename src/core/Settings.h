@@ -26,8 +26,8 @@ struct Settings {
     int quality = 1;                // 0 draft, 1 standard, 2 full
     double mix = 1;
 
-    int depthSource = kDepthStable;
-    int depthModelSize = 1;         // 0 fast, 1 standard, 2 fine, 3 fine + tiles
+    int depthSource = kDepthLive;
+    int depthModelSize = 2;         // 0 fast, 1 standard, 2 fine, 3 fine + tiles
     double edgeRefine = 0.6;
     double deflicker = 0.5, deflickerThreshold = 0.08;
     double nearLimit = 0, farLimit = 1, nearFade = 1;
@@ -40,11 +40,11 @@ struct Settings {
     double stabilize = 0;
 
     int motivation = 0;             // 0 highlights, 1 ambient
-    double threshold = 1.5;         // stops above mid grey
+    double threshold = 0.5;         // stops above mid grey
     double softness = 1.5;          // stops
     double sourceNearLimit = 0;
     double density = 1, extinction = 0.35, holdExposure = 1, depthResponse = 0.6;
-    double airLum = 1, airFalloff = 0.35;
+    double airLum = 2, airFalloff = 0.35;
     double haloLum = 0.25, haloFalloff = 0.35;
     double saturation = 1;
     int phase = 0;

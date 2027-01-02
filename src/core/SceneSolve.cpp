@@ -297,7 +297,181 @@ struct SceneBuilder::Solution {
     std::vector<std::vector<Sample>> samples;
     double cost = 1e30, medianErr = 0;
     std::vector<double> error;                              // of each track, median over its frames
+    std::vector<std::vector<float>> geo;                    // disparity of each observation as the solve has it, or NAN
 };
+
+static float gridAt(const float* g, float u, float v, float d) {
+    const int X = Scene::kGx, Y = Scene::kGy, Z = Scene::kGz;
+    const float gx = std::clamp(u, 0.0f, 1.0f) * (X - 1), gy = std::clamp(v, 0.0f, 1.0f) * (Y - 1), gz = std::clamp(d, 0.0f, 1.0f) * (Z - 1);
+    const int ix = std::min((int)gx, X - 2), iy = std::min((int)gy, Y - 2), iz = std::min((int)gz, Z - 2);
+    const float tx = gx - ix, ty = gy - iy, tz = gz - iz;
+    float c = 0;
+    for (int k = 0; k < 8; k++) {
+        const int a = k & 1, b = k >> 1 & 1, e = k >> 2;
+        c += (a ? tx : 1 - tx) * (b ? ty : 1 - ty) * (e ? tz : 1 - tz) * g[((iz + e) * Y + iy + b) * X + ix + a];
+    }
+    return c;
+}
+
+// c: depth of a tracked point over its life, NAN where unknown. Smoothed over time; what jumps is not followed.
+constexpr float kSteadySigma = 20;                  // frames
+constexpr int kSteadyReach = 50;
+static void overTime(const std::vector<float>& c, std::vector<float>& out, float jump) {
+    static const auto bell = [&] { std::array<float, kSteadyReach + 1> b; for (int k = 0; k <= kSteadyReach; k++) b[k] = std::exp(-0.5f * k * k / (kSteadySigma * kSteadySigma)); return b; }();
+    const int n = (int)c.size();
+    out.assign(n, NAN);
+    for (int i = 0; i < n; i++) {
+        if (std::isnan(c[i])) continue;
+        float sum = 0, ws = 0;
+        for (int j = std::max(0, i - kSteadyReach); j <= std::min(n - 1, i + kSteadyReach); j++) {
+            if (std::isnan(c[j])) continue;
+            const float e = (c[j] - c[i]) / jump, w = bell[std::abs(j - i)] / (1 + e * e);
+            sum += w * c[j]; ws += w;
+        }
+        out[i] = sum / ws;
+    }
+}
+
+// Scale and offset of every frame, such that tracked points keep their depth. The solve sets them from
+// the 3D points, which sways with every error of the camera path, above all when somebody moves close to
+// the camera. path: the camera path is good enough to say how the depth of a point changes.
+void SceneBuilder::steadyAlign(Scene& sc, const Solution& s, bool path) const {
+    struct P { float raw, geo; int frame; };
+    std::vector<std::vector<P>> line;
+    size_t total = 0;
+    for (size_t t = 0; t < tracks_.size(); t++) {
+        const Track& tr = tracks_[t];
+        if (tr.obs.size() < 4) continue;
+        std::vector<P> l;
+        bool solved = true;
+        for (size_t i = 0; i < tr.obs.size(); i++) if (tr.obs[i].ok) {
+            l.push_back({tr.obs[i].d, s.geo.empty() ? NAN : s.geo[t][i], tr.start + (int)i});
+            solved &= !std::isnan(l.back().geo);
+        }
+        if (l.size() < 4) continue;
+        if (!solved) for (auto& q : l) q.geo = NAN;
+        total += l.size();
+        line.push_back(std::move(l));
+    }
+    if (n_ < 3 || total < 200) return;
+    // Start and anchor: the solve, or the network's own normalisation if there is no path to go by.
+    std::vector<std::array<float, 2>> start(norm_);
+    if (path) for (int f = 0; f < n_; f++) start[f] = {sc.frames[f].a, sc.frames[f].b};
+    else if (!s.geo.empty()) { // in the units of the solve all the same, as the camera path is
+        std::vector<std::array<float, 3>> p;
+        for (auto& l : line) for (size_t i = 0; i < l.size(); i += 3) { auto& f = sc.frames[l[i].frame]; auto& n = norm_[l[i].frame]; p.push_back({n[0] * l[i].raw + n[1], f.a * l[i].raw + f.b, 1}); }
+        float a = 1, b = 0;
+        if (fitDepth(p, 0.1, 1, a, b) && a > 0.4f && a < 2.5f) for (auto& n : start) n = {a * n[0], a * n[1] + b};
+    }
+    constexpr float kAnchor = 0.005f;
+    auto align = [&](bool follow, std::vector<std::array<float, 2>>& ab) {
+        ab = start;
+        for (int round = 0; round < 15; round++) {
+            std::vector<std::vector<std::array<float, 3>>> p(n_);
+            std::vector<float> c, w;
+            double count = 0, m0 = 0, m1 = 0, v0 = 0, v1 = 0;
+            for (auto& l : line) {
+                const bool geo = follow && !std::isnan(l[0].geo);
+                const int first = l[0].frame;
+                c.assign(l.back().frame - first + 1, NAN);
+                for (auto& q : l) {
+                    const float d = ab[q.frame][0] * q.raw + ab[q.frame][1], d0 = start[q.frame][0] * q.raw + start[q.frame][1];
+                    c[q.frame - first] = d - (geo ? q.geo : 0);
+                    m0 += d0; v0 += (double)d0 * d0; m1 += d; v1 += (double)d * d; count++;
+                }
+                overTime(c, w, 0.4f);
+                for (auto& q : l) {
+                    const float want = w[q.frame - first] + (geo ? q.geo : 0);
+                    p[q.frame].push_back({q.raw, want, 1});
+                }
+            }
+            // smoothing shrinks everything a little each time: keep mean and spread
+            m0 /= count; m1 /= count; v0 = std::sqrt(std::max(v0 / count - m0 * m0, 1e-12)); v1 = std::sqrt(std::max(v1 / count - m1 * m1, 1e-12));
+            const float gain = (float)(v0 / v1), shift = (float)(m0 - gain * m1);
+            parallelRows(n_, [&](int f0, int f1) {
+                for (int f = f0; f < f1; f++) {
+                    float a, b;
+                    if (fitDepth(p[f], 0.05, ab[f][0], a, b)) ab[f] = {a, b};
+                    for (int k = 0; k < 2; k++) ab[f][k] = (1 - kAnchor) * (gain * ab[f][k] + (k ? shift : 0)) + kAnchor * start[f][k];
+                }
+            });
+        }
+    };
+    std::vector<std::array<float, 2>> ab;
+    align(path, ab);
+    for (int f = 0; f < n_; f++) { sc.frames[f].a = ab[f][0]; sc.frames[f].b = ab[f][1]; }
+}
+
+// The network judges every network frame anew, so the same wall or person moves to and fro in depth
+// over a second or so. What a tracked point shows over its life says how much: its depth is smoothed
+// over time, apart from the change the camera path explains, and the grids are bent to follow.
+// Whether the depth is right does not matter here, so this also works on things that move by themselves.
+void SceneBuilder::steadyWarp(Scene& sc, const Solution& s, bool path) const {
+    constexpr int G = Scene::kGrid, X = Scene::kGx, Y = Scene::kGy, Z = Scene::kGz;
+    constexpr float kMost = 0.25f;                  // disparity
+    if (n_ < 3 || sc.warp.size() != (size_t)n_ * G) return;
+    struct P { float x, y, d, geo, want; };
+    std::vector<size_t> begin(tracks_.size() + 1, 0);
+    for (size_t t = 0; t < tracks_.size(); t++) begin[t + 1] = begin[t] + tracks_[t].obs.size();
+    std::vector<P> p(begin.back());
+    std::vector<std::vector<size_t>> at(n_);        // points of each frame
+    for (size_t t = 0; t < tracks_.size(); t++) {
+        const Track& tr = tracks_[t];
+        if (tr.obs.size() < 4) continue;
+        for (size_t i = 0; i < tr.obs.size(); i++) {
+            const int f = tr.start + (int)i;
+            const Obs& o = tr.obs[i];
+            P& q = p[begin[t] + i];
+            q = {o.x, o.y, sc.frames[f].a * o.d + sc.frames[f].b, path && !s.geo.empty() ? s.geo[t][i] : NAN, NAN};
+            if (o.ok) at[f].push_back(begin[t] + i);
+        }
+    }
+    std::vector<float> first = sc.warp;
+    for (int round = 0; round < 6; round++) {
+        parallelRows((int)tracks_.size(), [&](int t0, int t1) {
+            std::vector<float> c, w;
+            for (int t = t0; t < t1; t++) {
+                const Track& tr = tracks_[t];
+                const int n = (int)tr.obs.size();
+                if (n < 4) continue;
+                P* q = &p[begin[t]];
+                bool solved = true;
+                for (int i = 0; i < n && solved; i++) solved = !tr.obs[i].ok || !std::isnan(q[i].geo);
+                c.assign(n, NAN);
+                for (int i = 0; i < n; i++) if (tr.obs[i].ok)
+                    c[i] = q[i].d + gridAt(&sc.warp[(size_t)(tr.start + i) * G], q[i].x, q[i].y, q[i].d) - (solved ? q[i].geo : 0);
+                overTime(c, w, 0.12f);
+                for (int i = 0; i < n; i++) if (tr.obs[i].ok) q[i].want = w[i] + (solved ? q[i].geo : 0) - q[i].d;
+            }
+        });
+        parallelRows(n_, [&](int f0, int f1) {
+            std::vector<float> sum(G), ws(G), wide(G), ww(G);
+            for (int f = f0; f < f1; f++) {
+                for (auto* v : {&sum, &ws, &wide, &ww}) std::fill(v->begin(), v->end(), 0.0f);
+                float* g = &sc.warp[(size_t)f * G];
+                for (size_t k : at[f]) {
+                    const P& q = p[k];
+                    for (int z = 0; z < Z; z++) {
+                        const float dz = (q.d - z / (Z - 1.0f)) / 0.12f;
+                        if (std::fabs(dz) > 3) continue;
+                        for (int y = 0; y < Y; y++) for (int x = 0; x < X; x++) {
+                            const float dx = q.x * (X - 1) - x, dy = q.y * (Y - 1) - y, r2 = dx * dx + dy * dy;
+                            const int i = (z * Y + y) * X + x;
+                            const float far = 1 / ((1 + 0.15f * r2) * (1 + 0.15f * r2) * (1 + dz * dz));
+                            wide[i] += far * q.want; ww[i] += far;
+                            if (r2 < 9) { const float w = std::exp(-0.5f * r2 / 0.8f - 0.5f * dz * dz); sum[i] += w * q.want; ws[i] += w; }
+                        }
+                    }
+                }
+                for (int i = 0; i < G; i++) {
+                    const float base = (wide[i] + 0.5f * first[(size_t)f * G + i]) / (ww[i] + 0.5f);
+                    g[i] = std::clamp((sum[i] + 0.5f * base) / (ws[i] + 0.5f), -kMost, kMost);
+                }
+            }
+        });
+    }
+}
+
 
 SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, bool still, bool refine,
                                            const std::vector<std::array<double, 2>>* guess, bool turnOnly) const {
@@ -667,11 +841,16 @@ SceneBuilder::Solution SceneBuilder::run(double fov, double range, int step, boo
     S.medianErr = median(errs);
     if (refine && step == 1) {
         S.samples.resize(m);
+        S.geo.resize(tracks_.size());
+        for (size_t t = 0; t < tracks_.size(); t++) S.geo[t].assign(tracks_[t].obs.size(), NAN);
         for (int i = 0; i < m; i++) for (int t : vis[i]) {
             const Obs& o = ob(t, i);
             double u, v, z;
             if (!mark[t].init || !o.ok || (int)tracks_[t].obs.size() < std::min(5, m) || !project(S.pose[i], mark[t].X, u, v, z)) continue;
-            if (std::hypot(u - o.x, (v - o.y) / aspect_) < 0.004) S.samples[i].push_back({o.x, o.y, o.d, (float)(1 / z)});
+            if (std::hypot(u - o.x, (v - o.y) / aspect_) < 0.004) {
+                S.samples[i].push_back({o.x, o.y, o.d, (float)(1 / z)});
+                S.geo[t][i - tracks_[t].start] = (float)((1 / z - 1) / k);
+            }
         }
     }
     return S;
@@ -784,7 +963,7 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
     // large part of the picture in place.
     if (!still) still = standsStill();
     double bf = fov > 0 ? fov : 50, br = range > 0 ? range : 12;
-    const bool turns = !still && onlyTurns(bf);
+    bool turns = !still && onlyTurns(bf);
     if (!still && !turns && n_ > 2 && (fov <= 0 || range <= 0)) {
         int step = std::max(1, n_ / 24);
         std::vector<std::pair<double, double>> cand;
@@ -840,11 +1019,30 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
         s = run(bf, br, 1, still, true, &guess);
         measured = extent(near, far);
     }
+    if (!still && !turns) {
+        // A path that wants the network's depth stretched by another amount in every frame is not one.
+        // It happens when somebody close to the camera fills much of the picture. What is left is to follow the turning.
+        std::vector<double> q;
+        for (int f = 0; f < n_; f++) if (norm_[f][0] > 0) q.push_back(s.align[f][0] / norm_[f][0]);
+        std::sort(q.begin(), q.end());
+        if (q.size() > 4 && (q[q.size() * 9 / 10] > 2.5 * std::max(q[q.size() / 10], 1e-9) || s.medianErr > 0.005)) {
+            turns = true;
+            bf = fov > 0 ? fov : 50; br = range > 0 ? range : 12;
+            s = run(bf, br, 1, false, true, nullptr, true);
+        }
+    }
     sc.fov = bf; sc.range = br; sc.error = s.medianErr * 100;
     sc.frames.resize(n_);
     for (int i = 0; i < n_; i++) { sc.frames[i].pose = s.pose[i]; sc.frames[i].a = (float)s.align[i][0]; sc.frames[i].b = (float)s.align[i][1]; }
     sc.warp.assign((size_t)n_ * Scene::kGrid, 0.0f);
-    parallelRows(n_, [&](int f0, int f1) {
+    // Where much of the picture does not follow the path, the path may be wrong as well, and the depth
+    // must not breathe with it.
+    size_t with = 0, all = 0;
+    if (!turns && !still) for (size_t t = 0; t < tracks_.size() && t < s.geo.size(); t++) for (size_t i = 0; i < tracks_[t].obs.size(); i++)
+        if (tracks_[t].obs[i].ok) { all++; with += !std::isnan(s.geo[t][i]); }
+    const bool path = !turns && with * 100 >= all * 86;
+    if (!still) steadyAlign(sc, s, path);
+    if (path) parallelRows(n_, [&](int f0, int f1) {
         for (int f = f0; f < f1; f++) {
             struct P { float x, y, d, e; };
             std::vector<P> pts;
@@ -869,6 +1067,7 @@ Scene SceneBuilder::solve(Motion motion, double fov, double range) {
             }
         }
     });
+    steadyWarp(sc, s, path);
     if (motion == Motion::Smooth) {
         Scene raw = sc;
         for (int i = 0; i < n_; i++) sc.frames[i].pose = smoothPose(raw, first_ + i, 5);

@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "../src/core/DepthFill.h"
+#include "../src/core/LiveDepth.h"
 
 using namespace sy;
 
@@ -18,6 +19,45 @@ static float texture(float x, float y, int s) {
         v += (hash(i, j, s + o) * (1 - a) + hash(i + 1, j, s + o) * a) * (1 - b) + (hash(i, j + 1, s + o) * (1 - a) + hash(i + 1, j + 1, s + o) * a) * b;
     }
     return v / 3;
+}
+
+// The same picture all the time, judged differently by the network each time it is asked: another scale
+// and a dent that comes and goes. How much of that is left, as a share of what the network does?
+static double unrest(bool live) {
+    const int W = 256, H = 144, N = 72;
+    std::vector<float> gray(W * H), rgba(W * H * 4, 1.0f);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        const float t = gray[y * W + x] = texture((float)x, (float)y, 7);
+        for (int c = 0; c < 3; c++) rgba[(y * W + x) * 4 + c] = t;
+    }
+    int calls = 0;
+    auto judge = [&](bool dentOnly) {
+        DepthMap d{W, H, std::vector<float>(W * H)};
+        const float dent = 0.12f * (hash(calls, 3, 1) - 0.5f) * 2, s = dentOnly ? 1 : 1 + 0.3f * (calls % 3), o = dentOnly ? 0 : 0.5f * (calls % 2);
+        calls++;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+            d.v[y * W + x] = s * ((float)y / H + (x > 128 ? 0.5f : 0) + dent * std::exp(-((x - 70) * (x - 70) + (y - 70) * (y - 70)) / 800.0f)) + o;
+        return d;
+    };
+    // height of the dent against its surroundings, in units of the step at x = 128
+    auto dent = [&](const DepthMap& d) { return (d.v[70 * W + 70] - d.v[70 * W + 8]) / (d.v[70 * W + 250] - d.v[70 * W + 8]); };
+    auto spread = [](const std::vector<double>& v) { double m = 0, q = 0; for (double x : v) m += x / v.size(); for (double x : v) q += (x - m) * (x - m) / v.size(); return std::sqrt(q); };
+    std::vector<double> plain, out;
+    if (live) {
+        for (int t = 0; t < N; t++) {
+            auto raw = std::make_shared<DepthMap>(judge(false));
+            plain.push_back(dent(*raw));
+            out.push_back(dent(*steadyDepth(&calls, t, rgba.data(), W, H, {0.2f, 0.7f, 0.1f}, raw, 0.5, 0.08)));
+        }
+        forgetSteadyDepth(&calls);
+    } else {
+        DepthFill fill(W, H, [&](const std::vector<float>&) { auto d = judge(false); plain.push_back(dent(d)); return d; },
+                       [&](int, const std::vector<float>&, const DepthMap& d) { out.push_back(dent(d)); });
+        for (int t = 0; t < N; t++) fill.add(gray, {});
+        fill.finish();
+    }
+    // the first few are the start, from which the rest settles
+    return spread({out.begin() + N / 4, out.end()}) / spread(plain);
 }
 
 int main() {
@@ -63,5 +103,8 @@ int main() {
     check(next == N, "every frame arrives once and in order");
     check(calls == fill.estimated() && calls <= 8, "few network frames");
     check(sum / N < 0.01 && worst < 0.03, "depth follows the card, also across the cut");
+    const double a = unrest(false), b = unrest(true);
+    std::printf("%s the network changes its mind: %.0f%% of that is left after the analysis, %.0f%% live\n", a < 0.5 && b < 0.5 ? "ok  " : "FAIL", a * 100, b * 100);
+    bad += !(a < 0.5 && b < 0.5);
     return bad != 0;
 }

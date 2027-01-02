@@ -1,4 +1,4 @@
-# Sylvidia 0.1.4 Beta 사용 설명서
+# Sylvidia 0.1.5 Beta 사용 설명서
 
 DaVinci Resolve에서 장면 안에 헤이즈, 빛줄기, 가상 조명, 먼지를 놓는 OpenFX 플러그인입니다.
 
@@ -45,7 +45,7 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 플러그인은 Windows의 `C:\Program Files\Common Files\OFX\Plugins`, macOS의 `/Library/OFX/Plugins`, Linux의 `/usr/OFX/Plugins`에 설치됩니다.
 
-버전은 파라미터 맨 아래 **More (version 0.1.4 Beta)** 그룹의 이름에서 확인합니다.
+버전은 파라미터 맨 아래 **More (version 0.1.5 Beta)** 그룹의 이름에서 확인합니다.
 
 ## 2. 처음 써 보기
 
@@ -56,7 +56,7 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 5. **Display**를 `Final`로 되돌리고 **Density**와 **Airlight Luminance**로 헤이즈의 양을 잡습니다. 처음에는 영상의 밝기를 바꾸지 않으므로, 광원이 적은 장면에서는 변화가 작습니다.
 6. 필요하면 Volumetric Light, Virtual Light, Air Texture, Dust를 더합니다.
 
-분석하기 전에도 결과를 미리 볼 수 있습니다. 이때는 현재 프레임만으로 깊이와 광원을 계산하고 바로 앞에 본 프레임과 이어지도록 맞춥니다. 카메라는 고정된 것으로 보므로 빛이 화면을 따라다닐 수 있습니다. 최종 결과는 분석한 뒤에 확인하세요.
+깊이는 분석하지 않아도 나옵니다. 기본값인 `Live`는 보고 있는 프레임의 깊이를 바로 추정하고, 앞서 본 프레임들과 이어지도록 맞춥니다. 다만 분석하기 전에는 카메라가 고정된 것으로 보므로, 카메라가 움직이는 장면에서는 빛이 화면을 따라다닐 수 있습니다. 빛을 장면에 고정하려면 분석하세요.
 
 ![기본 결과 여섯 가지](preview.jpg)
 
@@ -64,7 +64,15 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 
 ## 3. 장면 분석
 
-**Analyze Scene**은 타임라인에서 쓴 구간의 모든 프레임에서 깊이를 구하고, 화면 속 점들을 추적해 카메라 경로와 3D 위치를 구합니다. 이 결과로 깊이의 깜박임을 줄이고 빛을 장면에 고정합니다.
+**Analyze Scene**은 타임라인에서 쓴 구간의 모든 프레임에서 깊이를 구하고, 화면 속 점들을 추적해 카메라 경로와 3D 위치를 구합니다. 이 결과로 빛을 장면에 고정합니다.
+
+분석한 뒤에도 **Depth Source**는 `Live`로 남습니다. 이때는 분석한 카메라 경로와 광원만 쓰고, 깊이는 프레임마다 새로 추정합니다. 분석한 깊이를 쓰려면 **Depth Source**를 `Stable (analyzed)`로 바꾸세요. 둘의 차이는 다음과 같습니다.
+
+| | Live | Stable |
+|---|---|---|
+| 깊이 추정 | 렌더할 때 프레임마다 | 분석할 때 한 번 |
+| 재생 속도 | 느림 | 빠름 |
+| 깊이를 맞추는 기준 | 앞서 본 프레임 | 분석한 구간의 앞뒤 프레임 |
 
 다시 분석해야 하는 경우는 다음과 같습니다.
 
@@ -72,7 +80,7 @@ GitHub의 [빌드 페이지](https://github.com/Songsong-film/Sylvidia/actions/w
 - 앞 노드에서 영상을 크게 바꿨거나 클립을 교체했을 때
 - 분석한 범위 밖의 프레임을 쓸 때
 
-그 밖의 파라미터는 다시 분석하지 않아도 됩니다. 분석 범위 밖의 프레임은 재생할 때 깊이를 따로 추정하므로 안정화되지 않습니다.
+그 밖의 파라미터는 다시 분석하지 않아도 됩니다. `Stable`에서도 분석 범위 밖의 프레임은 `Live`처럼 그 자리에서 추정합니다.
 
 ### 상태 읽기
 
@@ -91,7 +99,7 @@ Status에는 다음 문구가 나올 수 있습니다.
 - `Stopped: see details`: 오류로 멈췄습니다.
 - `Done, but all same`: 모든 프레임이 같은 그림이었습니다. 정지 화면이 아니라면 알려 주세요.
 
-**Show Details**를 누르면 분석한 구간을 어떻게 정했는지, 깊이 추정이 느린 이유, 사용한 화각(FOV), 추적 오차(작을수록 좋습니다), 오류 내용, 로그 파일의 위치가 창에 나옵니다.
+**Show Details**를 누르면 분석한 구간을 어떻게 정했는지, 깊이 추정이 느린 이유, 단계별로 걸린 시간, 사용한 화각(FOV), 추적 오차(작을수록 좋습니다), 효과를 렌더한 장치, 오류 내용, 로그 파일의 위치가 창에 나옵니다.
 
 ### 분석할 구간
 
@@ -164,10 +172,10 @@ Status에는 다음 문구가 나올 수 있습니다.
 
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
-| **Depth Source** | Stable (analyzed) | 선택 | `Stable`은 분석한 깊이, `Live`는 현재 프레임에서 바로 추정한 깊이, `External`은 두 번째 입력의 깊이를 씁니다. `Off`는 화면 전체를 같은 거리로 봅니다. |
-| **Depth Detail** | Standard | 선택 | 깊이 추정의 해상도입니다. `Finest (tiled)`는 화면을 겹치는 타일로 나눠 세부를 더하며 `Standard`보다 10배쯤 오래 걸립니다. 바꾼 뒤에는 다시 분석합니다. |
+| **Depth Source** | Live (per frame) | 선택 | `Stable`은 분석한 깊이, `Live`는 현재 프레임에서 바로 추정한 깊이, `External`은 두 번째 입력의 깊이를 씁니다. `Off`는 화면 전체를 같은 거리로 봅니다. |
+| **Depth Detail** | Fine | 선택 | 깊이 추정의 해상도입니다. `Standard`는 `Fine`보다 두 배 가까이 빠르지만 얼굴과 옷의 굴곡이 덜 나옵니다. `Finest (tiled)`는 화면을 겹치는 타일로 나눠 세부를 더하며 `Standard`보다 10배쯤 오래 걸립니다. 바꾼 뒤에는 다시 분석합니다. |
 | **Edge Refinement** | 0.6 | 0 ~ 1 | 깊이의 경계를 원본 영상의 경계에 맞춥니다. |
-| **Deflicker Strength** | 0.5 | 0 ~ 1 | 분석한 앞뒤 두 프레임씩과 평균해 깜박임을 줄입니다. 분석하지 않은 클립이나 `Live`에서는 바로 앞에 본 프레임과 평균합니다. |
+| **Deflicker Strength** | 0.5 | 0 ~ 1 | 깊이의 깜박임을 줄입니다. `Live`에서는 앞서 본 프레임들과, `Stable`에서는 분석한 앞뒤 두 프레임씩과 평균합니다. |
 | **Deflicker Threshold** | 0.08 | 0.005 ~ 0.5 | 이보다 큰 차이는 움직임으로 보고 평균에서 뺍니다. 움직이는 물체 뒤에 잔상이 보이면 낮춥니다. |
 | **Near Limit**<br>**Far Limit** | 0<br>1 | 0 ~ 1 | 깊이의 시작과 끝을 다시 정합니다. 2D와 `Ambient`에서는 Near보다 가까운 곳에 공기 산란이 생기지 않습니다. **3D `Highlights`의 광원 빛은 이 값으로 잘리지 않으니** Haze Bounds를 쓰세요. |
 | **Near Limit Fade** | 1 | 0.1 ~ 4 | Near Limit 뒤에서 헤이즈가 늘어나는 모양입니다. 1보다 크면 더 천천히 시작합니다. |
@@ -187,14 +195,14 @@ Status에는 다음 문구가 나올 수 있습니다.
 | 항목 | 기본값 | 범위 | 하는 일 |
 |---|---|---|---|
 | **Motivation** | Highlights | 선택 | `Highlights`는 화면에 보이는 밝은 광원의 빛을 퍼뜨립니다. `Ambient`는 광원이 없는 장면에서 화면 전체의 빛을 퍼뜨립니다. |
-| **Light Source Threshold** | 1.5 | -4 ~ 6 | 이보다 밝아야 광원으로 봅니다. 중간 회색을 0으로 하는 스톱 단위입니다. |
+| **Light Source Threshold** | 0.5 | -4 ~ 6 | 이보다 밝아야 광원으로 봅니다. 중간 회색을 0으로 하는 스톱 단위입니다. |
 | **Threshold Softness** | 1.5 | 0 ~ 4 | 광원으로 넘어가는 구간의 폭(스톱)입니다. |
 | **Source Near Limit** | 0 | 0 ~ 1 | 이 깊이보다 가까운 밝은 물체는 광원에서 뺍니다. 앞쪽의 흰 옷이나 자막을 제외할 때 씁니다. |
 | **Density** | 1 | 0 ~ 4 | 공기 중 헤이즈의 양입니다. 공기 산란, 빛줄기, 가상 조명이 함께 변합니다. 0으로 해도 Halo는 남습니다. |
 | **Extinction** | 0.35 | 0 ~ 2 | 헤이즈가 뒤쪽 영상을 가려 어둡게 하는 정도입니다. Hold Exposure가 1이면 더해진 빛만큼만 적용되고, 이 값이 상한이 됩니다. |
 | **Hold Exposure** | 1 | 0 ~ 1 | 1이면 헤이즈와 Halo를 더해도 화면의 평균 밝기를 원본과 같게 유지합니다. 0이면 밝기를 맞추지 않습니다. 직접 더한 조명(Virtual Light, Volumetric Light)과 Dust는 그대로 화면을 밝게 합니다. |
 | **Depth Response** | 0.6 | 0.1 ~ 3 | 거리에 따라 헤이즈가 쌓이는 모양입니다. 1보다 작으면 카메라 가까이부터, 크면 배경 쪽에 쌓입니다. 3D `Highlights`에서는 Extinction에만 영향을 줍니다. |
-| **Airlight Luminance** | 1 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
+| **Airlight Luminance** | 2 | 0 ~ 4 | 광원 주변에 퍼지는 빛의 밝기입니다. |
 | **Airlight Falloff** | 0.35 | 0 ~ 1 | 낮으면 빛이 공간 전체로 퍼지고, 높으면 광원 가까이에 머뭅니다. |
 | **Halo Luminance**<br>**Halo Falloff** | 0.25<br>0.35 | 0 ~ 2<br>0 ~ 1 | 밝은 부분에 바로 붙는 좁은 번짐의 밝기와 크기입니다. Falloff가 높을수록 작아집니다. |
 | **Particle Type (3D)** | Uniform | 선택 | 공기 입자의 종류입니다. `Uniform`은 모든 방향으로 고르게, `Fine Mist`는 앞뒤로 조금 더, `Haze / Smoke`는 광원을 마주 볼 때 가장 강하게 빛납니다. 3D의 공기 산란, 빛줄기, Virtual Light에 모두 적용됩니다. **`Haze / Smoke`는 광원 쪽을 볼 때 훨씬 밝아지므로 Airlight Luminance를 0.2 정도로 낮추고, 빛줄기와 Virtual Light를 쓰고 있으면 각각의 Luminance도 함께 낮추세요.** |
@@ -355,7 +363,7 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 
 - 다른 위치를 쓰려면 환경 변수 `SYLVIDIA_CACHE`에 폴더 경로를 지정합니다.
 - 기록은 같은 폴더의 `sylvidia.log`에 남습니다.
-- 용량은 **Depth Detail**이 `Standard`이면 프레임당 약 0.5MB, `Finest`이면 약 2MB입니다.
+- 용량은 **Depth Detail**이 `Standard`이면 프레임당 약 0.5MB, `Fine`이면 약 1MB, `Finest`이면 약 2MB입니다.
 - 다시 분석하거나 노드를 지워도 이전 결과는 폴더에 남습니다. Resolve를 종료하고 폴더를 비우면 정리되며, 이후에는 필요한 클립을 다시 분석해야 합니다.
 
 ## 9. 문제 해결
@@ -367,7 +375,8 @@ Resolve의 Depth Map이나 3D 프로그램의 깊이 패스를 쓸 수 있습니
 | 헤이즈를 올리면 앞쪽 물체가 어두워짐 | Hold Exposure가 평균 밝기를 맞추는 중입니다. 헤이즈만큼 화면이 밝아지게 하려면 Hold Exposure를 낮춥니다. |
 | 화면 전체가 하얗게 뜸 | Color Space가 들어오는 영상과 맞는지 확인하고, Threshold를 올리거나 Density와 Airlight Luminance를 낮춥니다. |
 | `Haze / Smoke`로 바꾸자 너무 밝음 | Airlight Luminance를 0.2 정도로 낮춥니다. 빛줄기나 가상 조명이 밝으면 Volumetric Light와 Virtual Light의 Luminance도 각각 낮춥니다. |
-| 헤이즈가 깜박임 | Analyze Scene을 했는지, Depth Source가 `Stable`인지, 분석 범위 안인지 봅니다. 그래도 남으면 Deflicker Strength를 올립니다. |
+| 헤이즈가 깜박이거나 깊이가 변함 | Deflicker Strength를 올립니다. 그래도 남으면 Analyze Scene을 누르고 Depth Source를 `Stable`로 바꿔 비교합니다. |
+| 재생이 느림 | Depth Detail을 `Standard`로 낮추거나, 분석한 뒤 Depth Source를 `Stable`로 바꿉니다. |
 | 물체 가장자리에 띠가 보임 | Edge Refinement, Contract / Expand를 조절하거나 Depth Detail을 올려 다시 분석합니다. |
 | 움직이는 물체 뒤에 잔상이 남음 | Deflicker Threshold를 낮춥니다. |
 | 빛이 장면에서 미끄러짐 | `Point Cloud` 화면에서 장면이 겹쳐 보이는지 확인합니다. Lens FOV를 직접 넣고 다시 분석하거나 `Screen Space (2D)`를 씁니다. |

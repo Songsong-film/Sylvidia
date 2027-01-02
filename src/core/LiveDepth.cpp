@@ -12,7 +12,8 @@
 namespace sy {
 namespace {
 constexpr int kReach = 12;              // frames
-constexpr size_t kFrames = 8, kOwners = 8;
+constexpr int kFresh = 4, kFar = 32;
+constexpr size_t kOwners = 8;
 struct Shown { int frame; std::shared_ptr<const DepthMap> raw, map; std::vector<float> gray; double strength, limit; };
 struct Clip { const void* owner; int w, h; std::list<Shown> shown; };      // most recent first
 std::mutex gLock;
@@ -50,39 +51,59 @@ std::shared_ptr<const DepthMap> steadyDepth(const void* owner, int frame, const 
     float a, b;
     normaliseDepth(*raw, a, b);
     auto out = std::make_shared<DepthMap>(*raw);
-    const Shown* near = nullptr;
-    if (strength > 0) for (auto& s : clip.shown) if (std::abs(s.frame - frame) <= kReach && (!near || std::abs(s.frame - frame) < std::abs(near->frame - frame))) near = &s;
-    DepthFill::Flow f;
-    if (near) {
-        f = DepthFill::between(gray, near->gray, gw, gh);
+    // The frame shown next to this one, and one from a while ago against slow drift
+    struct Ref { const Shown* s; DepthFill::Flow f; };
+    std::vector<Ref> refs;
+    auto refer = [&](int from, int to, bool closest) {
+        const Shown* best = nullptr;
+        for (auto& s : clip.shown) {
+            const int d = std::abs(s.frame - frame), e = best ? std::abs(best->frame - frame) : 0;
+            if (d >= from && d <= to && (!best || (closest ? d < e : d > e))) best = &s;
+        }
+        if (!best) return;
+        auto f = DepthFill::between(gray, best->gray, gw, gh);
         size_t known = 0;
         for (float v : f.ok) known += v > 0.4f;
-        if (known * 2 < f.ok.size()) near = nullptr;                        // another shot
+        if (known * 2 >= f.ok.size()) refs.push_back({best, std::move(f)});     // else another shot
+    };
+    if (strength > 0) {
+        refer(1, kReach, true);
+        if (!refs.empty()) refer(std::abs(refs[0].s->frame - frame) + 5, kFar, false);
     }
-    if (near) {
+    if (!refs.empty()) {
         auto look = [&](const DepthMap& d, float x, float y) { return sampleBilinear(d.v.data(), d.w, d.h, (x + 0.5f) / gw * d.w - 0.5f, (y + 0.5f) / gh * d.h - 0.5f); };
         std::vector<std::array<float, 3>> p;
-        for (int y = 2; y < gh; y += 4) for (int x = 2; x < gw; x += 4) {
+        for (auto& r : refs) for (int y = 2; y < gh; y += 4) for (int x = 2; x < gw; x += 4) {
             const size_t i = (size_t)y * gw + x;
-            if (f.ok[i] > 0.5f) p.push_back({look(*raw, (float)x, (float)y), look(*near->map, x + f.x[i], y + f.y[i]), 1});
+            if (r.f.ok[i] > 0.5f) p.push_back({look(*raw, (float)x, (float)y), look(*r.s->map, x + r.f.x[i], y + r.f.y[i]), 1});
         }
         float s, o;
-        if (fitDepth(p, 0.05, a, s, o)) { a += 0.97f * (s - a); b += 0.97f * (o - b); } // a little of its own scale, against slow drift
-        const float keep = (float)std::min(0.95, 1.7 * strength), far = (float)std::max(limit, 1e-3);
-        const DepthMap& before = *near->map;
+        if (fitDepth(p, 0.05, a, s, o)) { a += 0.95f * (s - a); b += 0.95f * (o - b); } // a little of its own scale, against slow drift
+        const float keep = (float)std::min(0.95, 1.86 * strength), far = (float)std::max(limit, 1e-3);
         parallelRows(h, [&](int y0, int y1) {
             for (int y = y0; y < y1; y++) for (int x = 0; x < w; x++) {
                 const float px = (x + 0.5f) / w * gw - 0.5f, py = (y + 0.5f) / h * gh - 0.5f;
-                const size_t i = (size_t)std::clamp((int)(py + 0.5f), 0, gh - 1) * gw + std::clamp((int)(px + 0.5f), 0, gw - 1);
-                float& v = out->v[(size_t)y * w + x];
+                const size_t i = (size_t)std::clamp((int)(py + 0.5f), 0, gh - 1) * gw + std::clamp((int)(px + 0.5f), 0, gw - 1), here = (size_t)y * w + x;
+                float& v = out->v[here];
                 v = a * v + b;
-                const float u = sampleBilinear(before.v.data(), w, h, x + f.x[i] * w / gw, y + f.y[i] * h / gh), e = (u - v) / far;
-                v += keep * f.ok[i] / (1 + e * e * e * e) * (u - v);
+                // Carrying a silhouette from frame to frame would soften it a little each time
+                const float step = a * (std::fabs(raw->v[here + (x + 2 < w ? 2 : 0)] - raw->v[here - (x > 1 ? 2 : 0)]) + std::fabs(raw->v[here + (y + 2 < h ? 2 * (size_t)w : 0)] - raw->v[here - (y > 1 ? 2 * (size_t)w : 0)])) / 0.1f;
+                float sum = 0, ws = 0, most = 0;
+                for (auto& r : refs) {
+                    const float u = sampleBilinear(r.s->map->v.data(), w, h, x + r.f.x[i] * w / gw, y + r.f.y[i] * h / gh), e = (u - v) / far, k = r.f.ok[i] / (1 + e * e * e * e);
+                    sum += k * u; ws += k; most = std::max(most, k);
+                }
+                if (ws > 0) v += keep / (1 + 0.25f * std::min(step * step, 1.0f)) * most * (sum / ws - v);
             }
         });
     } else for (float& v : out->v) v = a * v + b;
     clip.shown.push_front({frame, raw, out, std::move(gray), strength, limit});
-    if (clip.shown.size() > kFrames) clip.shown.pop_back();
+    // the newest few, and of those before every eighth
+    int fresh = 0;
+    for (auto it = clip.shown.begin(); it != clip.shown.end();) {
+        const bool stay = fresh++ < kFresh || (it->frame % 8 == 0 && std::abs(it->frame - frame) <= kFar);
+        if (stay) ++it; else it = clip.shown.erase(it);
+    }
     return out;
 }
 
